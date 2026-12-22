@@ -178,6 +178,27 @@ export function SettingsPage({
   const reset = () => rate({ remaining: null, limit: null });
   return (
     <fieldset className="settings" disabled={disabled}>
+      <section className="panel">
+        <h3>安装程序更新方式</h3>
+        <select
+          aria-label="安装程序更新方式"
+          value={s.installer_mode}
+          onChange={(e) =>
+            save({
+              installer_mode:
+                e.target.value === "Interactive" ? "Interactive" : "Silent",
+            })
+          }
+        >
+          <option value="Silent">静默原位升级（推荐）</option>
+          <option value="Interactive">弹出安装向导手动确认</option>
+        </select>
+        <p>
+          {s.installer_mode === "Silent"
+            ? "支持静默安装时，直接覆盖原安装目录，无需反复点下一步。"
+            : "保留厂商安装界面，可手动确认安装路径。请使用原目录，以便更新后核对版本。"}
+        </p>
+      </section>
       <CacheCard {...{ run, refresh, data, disabled }} />
       <section className="panel">
         <div className="between">
@@ -228,7 +249,7 @@ export function SettingsPage({
                     run("恢复", async () => {
                       await api.ignore(path, true);
                       await refresh();
-                      return "已恢复，下次扫描时可见";
+                      return "已取消忽略";
                     })
                   }
                 >

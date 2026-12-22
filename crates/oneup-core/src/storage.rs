@@ -144,6 +144,13 @@ pub enum ProxyMode {
     Direct,
     Custom(String),
 }
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum InstallerExecutionMode {
+    #[default]
+    Silent,
+    Interactive,
+}
+
 fn enabled() -> bool {
     true
 }
@@ -155,6 +162,7 @@ pub struct Settings {
     pub exclude_patterns: Vec<String>,
     pub proxy: ProxyMode,
     pub download_cache_dir: Option<String>,
+    pub installer_mode: InstallerExecutionMode,
     pub auto_clean_downloads: bool,
 }
 impl Default for Settings {
@@ -164,6 +172,7 @@ impl Default for Settings {
             exclude_patterns: vec![],
             proxy: ProxyMode::System,
             download_cache_dir: None,
+            installer_mode: InstallerExecutionMode::Silent,
             auto_clean_downloads: true,
         }
     }
@@ -328,7 +337,9 @@ impl StateStore {
             "SELECT id,name,repo_owner||'/'||repo_name,install_mode,install_path,executable_path,
                     asset_pattern,variant_rule,include_prerelease,skipped_version,
                     preserve_patterns,last_known_version,confidence,evidence_json,verified
-             FROM managed_apps ORDER BY name,id",
+             FROM managed_apps
+             WHERE NOT EXISTS (SELECT 1 FROM ignored_apps WHERE identifier=executable_path)
+             ORDER BY name,id",
         )?;
         let mut rows = stmt.query([])?;
         let mut apps = vec![];
@@ -370,12 +381,8 @@ impl StateStore {
         Ok(())
     }
     pub fn ignore_app(&self, path: &str) -> Result<()> {
-        let mut db = self.db();
-        let tx = db.transaction()?;
-        tx.execute("INSERT OR IGNORE INTO ignored_apps VALUES(?)", [path])?;
-        tx.execute("DELETE FROM managed_apps WHERE executable_path=?", [path])?;
-        tx.commit()?;
-        Ok(())
+        // Keep the binding so unignoring restores the original review state.
+        self.set_ignored(path, true)
     }
     pub fn set_ignored(&self, key: &str, ignored: bool) -> Result<()> {
         self.db().execute(

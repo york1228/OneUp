@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::InstallerExecutionMode;
 use std::io::Read;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq)]
@@ -15,7 +16,12 @@ pub struct InstallerPlan {
     pub elevated: bool,
 }
 impl InstallerPlan {
-    pub fn detect(path: &Path, name: &str, mode: InstallMode) -> Result<Self> {
+    pub fn detect(
+        path: &Path,
+        name: &str,
+        mode: InstallMode,
+        execution: InstallerExecutionMode,
+    ) -> Result<Self> {
         let mut head = vec![];
         File::open(path)?
             .take(4 * 1024 * 1024)
@@ -32,6 +38,7 @@ impl InstallerPlan {
             InstallerFlavor::Standard
         };
         let args = match flavor {
+            _ if execution == InstallerExecutionMode::Interactive => vec![],
             InstallerFlavor::Inno => vec![
                 "/VERYSILENT",
                 "/SUPPRESSMSGBOXES",
@@ -90,12 +97,40 @@ impl UpdaterStrategy for InstallerStrategy {
         emit: &Progress<'_>,
     ) -> Result<String> {
         ensure!(a.executable.is_file(), "Missing installation");
-        let plan = InstallerPlan::detect(package, &p.asset, a.mode)?;
+        let plan = InstallerPlan::detect(
+            package,
+            &p.asset,
+            a.mode,
+            engine.store.settings()?.installer_mode,
+        )?;
         emit(Event::Installing);
         let code = engine.launcher.launch(&plan)?;
         ensure!(code == 0, "Installer exited with code {code}");
         emit(Event::VerifyingInstall);
         verify(a, p).await?;
         Ok(format!("{:?} exited 0, verified", plan.flavor))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wizard_omits_arguments_without_changing_elevation() -> Result<()> {
+        use InstallerExecutionMode::{Interactive, Silent};
+        let fixture = tempfile::NamedTempFile::new()?;
+        for mode in [InstallMode::UserInstaller, InstallMode::SystemInstaller] {
+            let system = mode == InstallMode::SystemInstaller;
+            for (name, flag) in [("inno.exe", "/VERYSILENT"), ("nsis.exe", "/S")] {
+                let plan = InstallerPlan::detect(fixture.path(), name, mode, Silent)?;
+                assert_eq!(plan.args[0], flag);
+                assert_eq!(plan.elevated, system);
+                let wizard = InstallerPlan::detect(fixture.path(), name, mode, Interactive)?;
+                assert!(wizard.args.is_empty());
+                assert_eq!(wizard.elevated, system);
+            }
+        }
+        Ok(())
     }
 }

@@ -75,6 +75,7 @@ export type CacheStatus = {
   file_count: number;
 };
 export type Settings = {
+  installer_mode: "Silent" | "Interactive";
   download_cache_dir: string | null;
   auto_clean_downloads: boolean;
   scan_roots: string[];

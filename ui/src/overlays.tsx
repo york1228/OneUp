@@ -125,7 +125,7 @@ export function Editor({
       });
     });
   return (
-    <Overlay title={row ? "修改关联仓库" : "手动添加软件"} onClose={onClose}>
+    <Overlay title={row ? "编辑软件信息" : "手动添加软件"} onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -189,17 +189,20 @@ export function Editor({
             </select>
           </label>
         </div>
-        <label>
-          安装包文件名规则（可选）
-          <input
-            placeholder="例如 tool-*-windows-x64.zip"
-            value={b.asset_pattern ?? ""}
-            onChange={(e) => change({ asset_pattern: e.target.value })}
-          />
-        </label>
-        <p>
-          留空时自动匹配，填写后仅接受唯一匹配的安装包。请确认仓库来源和安装范围。
-        </p>
+        <details>
+          <summary>高级选项</summary>
+          <label>
+            安装包文件名规则（可选）
+            <input
+              placeholder="例如 tool-*-windows-x64.zip"
+              value={b.asset_pattern ?? ""}
+              onChange={(e) => change({ asset_pattern: e.target.value })}
+            />
+          </label>
+          <p>
+            留空时自动匹配，填写后仅接受唯一匹配的安装包。请确认仓库来源和安装范围。
+          </p>
+        </details>
         <div className="actions justify-end mt-6">
           <button type="button" onClick={onClose}>
             取消
@@ -452,7 +455,7 @@ export function Details({
         <div className="between mt-7">
           <button disabled={disabled} onClick={onEdit}>
             <Pencil />
-            修改关联仓库
+            编辑信息
           </button>
           <button
             className="danger ghost"

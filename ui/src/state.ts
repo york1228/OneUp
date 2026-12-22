@@ -78,7 +78,7 @@ export function reason(text: string) {
     return "无法确定唯一的安装包，请检查文件名规则";
   return text.replace(/^Rolled back: /, "");
 }
-export function summary(events: Progress[]) {
+export function summary(events: Progress[], name?: string) {
   const errors = events.filter((e) => e.stage === "Failed");
   const restored = events.filter((e) => e.stage === "RolledBack");
   const changes = events.filter((e) => e.stage === "PlanChanged");
@@ -101,7 +101,12 @@ export function summary(events: Progress[]) {
       (changes.length > 1 ? changes.length + " 项 · " : "") + changes[0].reason,
     );
   if (done.length) {
-    parts.push(done.length + " 项更新完成");
+    const version = done[0].new_version;
+    parts.push(
+      name && version
+        ? name + " 已更新至 v" + version.replace(/^v/i, "")
+        : done.length + " 项更新完成",
+    );
     if (done.some((e) => e.auto_clean && !e.warning))
       parts.push(
         "已自动删除临时安装包（释放 " +

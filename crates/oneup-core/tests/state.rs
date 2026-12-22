@@ -27,11 +27,17 @@ fn state_crud_roundtrip_and_secret_isolation() -> anyhow::Result<()> {
     store.save(&app)?;
     app.skipped_tag = Some("v2.0.0".into());
     store.save(&app)?;
+    let path = app.executable.to_str().unwrap();
+    store.ignore_app(path)?;
+    assert!(store.apps()?.is_empty());
+    store.set_ignored(path, false)?;
+    assert_eq!(store.apps()?[0].id, app.id);
     store.set_ignored("Unknown", true)?;
     let mut settings = Settings {
         scan_roots: vec![dir.path().into()],
         exclude_patterns: vec!["*.old".into()],
         proxy: ProxyMode::Direct,
+        installer_mode: InstallerExecutionMode::Interactive,
         ..Default::default()
     };
     store.set_settings(&settings)?;
@@ -48,6 +54,10 @@ fn state_crud_roundtrip_and_secret_isolation() -> anyhow::Result<()> {
     assert_eq!(
         other.apps()?[0].asset_rule.as_ref().unwrap().excluded,
         ["oss"]
+    );
+    assert_eq!(
+        other.settings()?.installer_mode,
+        InstallerExecutionMode::Interactive
     );
     assert_eq!(other.ignored()?, ["Unknown"]);
     assert!(
@@ -107,13 +117,19 @@ fn v010_database_and_exports_keep_existing_confirmations() -> anyhow::Result<()>
         assert_eq!(app.last_known_version.as_deref(), Some("1.0.0"));
         let settings = store.settings()?;
         assert!(settings.auto_clean_downloads && settings.download_cache_dir.is_none());
+        assert_eq!(settings.installer_mode, InstallerExecutionMode::Silent);
         assert_eq!(settings.exclude_patterns, ["old"]);
         let mut old: serde_json::Value = serde_json::from_str(&store.export()?)?;
         old["apps"][0].as_object_mut().unwrap().remove("verified");
         let settings = old["settings"].as_object_mut().unwrap();
+        settings.remove("installer_mode");
         settings.remove("download_cache_dir");
         settings.remove("auto_clean_downloads");
         store.import(&old.to_string())?;
+        assert_eq!(
+            store.settings()?.installer_mode,
+            InstallerExecutionMode::Silent
+        );
         assert!(store.apps()?[0].verified && store.settings()?.auto_clean_downloads);
     }
     Ok(())

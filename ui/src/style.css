@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
 
 :root {
   font-family:
@@ -414,6 +415,7 @@ header p {
   margin-bottom: 17px;
 }
 .tabs {
+  flex-wrap: wrap;
   display: flex;
   gap: 7px;
 }
@@ -557,7 +559,6 @@ header p {
 .amber {
   color: light-dark(#92540a, #ffc36d);
 }
-.banner,
 .row-reason,
 .review,
 .cache-path {
@@ -565,27 +566,11 @@ header p {
   align-items: center;
   gap: 10px;
 }
-.banner,
 .row-reason {
   user-select: text;
   overflow-wrap: anywhere;
   font-size: 13px;
 }
-.banner {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  margin-bottom: 16px;
-  padding: 9px 14px;
-  border-radius: 10px;
-  background: color-mix(in srgb, currentColor 7%, var(--surface));
-  border: 1px solid color-mix(in srgb, currentColor 22%, var(--line));
-}
-.banner svg {
-  width: 17px;
-  flex: none;
-}
-.banner span,
 .row-reason span {
   flex: 1;
   min-width: 0;
@@ -668,8 +653,7 @@ header {
   flex-wrap: wrap;
 }
 
-.item:hover,
-.identity:hover:not(:disabled) {
+.item:hover {
   background: color-mix(in srgb, var(--tint) 34%, var(--surface));
 }
 .identity,
@@ -769,13 +753,23 @@ header {
 }
 .stage {
   font-size: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-progress {
-  display: block;
-  width: 95%;
-  height: 5px;
-  accent-color: var(--blue);
-  margin-top: 5px;
+.item {
+  cursor: pointer;
+}
+.shimmer {
+  width: 42%;
+  animation: shimmer 1.35s ease-in-out infinite;
+}
+@keyframes shimmer {
+  from {
+    transform: translateX(-105%);
+  }
+  to {
+    transform: translateX(245%);
+  }
 }
 section + section {
   margin-top: 24px;
@@ -982,11 +976,26 @@ section + section {
   font-size: 12px;
   margin: 4px 0;
 }
-.notice {
+.toast-stack {
   position: fixed;
   bottom: 22px;
-  left: 50%;
-  transform: translateX(-50%);
+  right: 22px;
+  z-index: 30;
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+  pointer-events: none;
+}
+.notice.leaving {
+  opacity: 0;
+  transform: translateY(6px);
+}
+.notice {
+  pointer-events: auto;
+  transition:
+    opacity 0.16s,
+    transform 0.16s;
+  backdrop-filter: blur(12px);
   display: flex;
   align-items: center;
   gap: 10px;
@@ -995,7 +1004,8 @@ section + section {
   border: 1px solid var(--border);
   border-radius: 10px;
   font-size: 13px;
-  max-width: 68vw;
+  max-width: min(420px, 68vw);
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
   overflow-wrap: anywhere;
   box-shadow: 0 6px 23px #0b183620;
   z-index: 21;

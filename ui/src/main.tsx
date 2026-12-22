@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { version } from "../package.json";
 import { createRoot } from "react-dom/client";
 import { listen } from "@tauri-apps/api/event";
@@ -39,12 +39,14 @@ import { ready, matches, failed, lastEvent, summary, reason } from "./state";
 import { Details, Editor, Overlay } from "./overlays";
 import { SettingsPage } from "./settings";
 import { WelcomeArt } from "./welcome";
+import { countdown, type Toast } from "./toast";
 import "./style.css";
 
 const empty: Bootstrap = {
   apps: [],
   ignored: [],
   settings: {
+    installer_mode: "Silent",
     scan_roots: [],
     exclude_patterns: [],
     proxy: "System",
@@ -54,7 +56,67 @@ const empty: Bootstrap = {
   token_saved: false,
 };
 const icons = [CloudDownload, Settings2];
-function Status({ row, event }: { row: Row; event?: Progress }) {
+function ToastItem({
+  item,
+  dismiss,
+  restore,
+  disabled,
+}: {
+  item: Toast;
+  dismiss: () => void;
+  restore: (path: string) => void;
+  disabled: boolean;
+}) {
+  const timer = useRef<ReturnType<typeof countdown>>(null);
+  const remove = useEffectEvent(dismiss);
+  const [leaving, leave] = useState(false);
+  useEffect(() => {
+    const clock = countdown(item.warning, () => leave(true));
+    timer.current = clock;
+    return clock.pause;
+  }, [item]);
+  useEffect(() => {
+    if (!leaving) return;
+    const id = setTimeout(() => remove(), 160);
+    return () => clearTimeout(id);
+  }, [leaving]);
+  return (
+    <div
+      role="status"
+      className={
+        "notice" +
+        (item.warning ? " problem" : "") +
+        (leaving ? " leaving" : "")
+      }
+      onMouseEnter={() => timer.current?.pause()}
+      onMouseLeave={() => timer.current?.resume()}
+    >
+      {item.warning ? <CircleAlert /> : <CircleCheck />}
+      <span>{item.text}</span>
+      {item.undoPath && (
+        <button
+          className="link"
+          disabled={disabled}
+          onClick={() => restore(item.undoPath!)}
+        >
+          撤销
+        </button>
+      )}
+      <button aria-label="关闭提示" onClick={dismiss}>
+        <X />
+      </button>
+    </div>
+  );
+}
+function Status({
+  row,
+  event,
+  interactive,
+}: {
+  row: Row;
+  event?: Progress;
+  interactive: boolean;
+}) {
   const state = row.report.status;
   const color = failed(event)
     ? "danger"
@@ -81,13 +143,36 @@ function Status({ row, event }: { row: Row; event?: Progress }) {
         {statuses[state]}
       </span>
     );
-  const pct = event.total_bytes
-    ? Math.round(((event.downloaded_bytes ?? 0) * 100) / event.total_bytes)
-    : null;
+  const pct =
+    event.stage === "Downloading" && event.total_bytes
+      ? Math.round(((event.downloaded_bytes ?? 0) * 100) / event.total_bytes)
+      : null;
   return (
     <div className={"stage " + color}>
-      {stages[event.stage]} {pct != null && pct + "%"}
-      {active(event) && <progress max={100} value={pct ?? undefined} />}
+      <span className="tabular-nums">
+        {event.stage === "Installing" && row.binding.mode.endsWith("Installer")
+          ? interactive
+            ? "正在运行安装向导…"
+            : "正在原位静默更新到 " + row.binding.install_path + "…"
+          : stages[event.stage]}
+        {pct != null && " · " + pct + "%"}
+      </span>
+      {active(event) && (
+        <div
+          role="progressbar"
+          aria-label={stages[event.stage]}
+          aria-valuenow={pct ?? undefined}
+          className="mt-1 h-1.5 rounded-full overflow-hidden bg-slate-200/80 dark:bg-slate-700/70"
+        >
+          <div
+            className={
+              "h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-500 transition-all duration-300" +
+              (pct == null ? " shimmer" : "")
+            }
+            style={pct == null ? undefined : { width: pct + "%" }}
+          />
+        </div>
+      )}
     </div>
   );
 }
@@ -107,12 +192,16 @@ function App() {
   const [quota, rate] = useState<Quota>({ remaining: null, limit: null });
   const [busy, mark] = useState(""),
     [error, warn] = useState(false),
-    [message, say] = useState("");
+    [toasts, setToasts] = useState<Toast[]>([]);
+  const serial = useRef(0);
+  const say = (text: string, warning = false, undoPath?: string) => {
+    const item = { id: serial.current++, text, warning, undoPath };
+    setToasts((old) => [...old, item]);
+  };
   const [loaded, load] = useState(false),
     [time, checked] = useState(""),
     [pending, confirmRows] = useState<Row[]>([]),
-    [unmatchedQuery, searchUnmatched] = useState(""),
-    [notice, setNotice] = useState<Progress[]>([]);
+    [unmatchedQuery, searchUnmatched] = useState("");
   const [mode, theme] = useState(localStorage.theme ?? "system");
   const [candidates, inbox] = useState<Candidate[]>([]),
     [events, progress] = useState<Record<string, Progress>>({});
@@ -123,8 +212,7 @@ function App() {
     if (lock.current) return;
     lock.current = true;
     mark(label);
-    say("");
-    if (label === "更新" || label === "检查更新") setNotice([]);
+
     try {
       const msg = await fn();
       if (msg) {
@@ -133,7 +221,7 @@ function App() {
       }
     } catch (e) {
       warn(true);
-      say(String(e));
+      say(String(e), true);
     } finally {
       lock.current = false;
       mark("");
@@ -158,7 +246,7 @@ function App() {
       ({ payload: p }) => progress((old) => ({ ...old, [p.id]: p })),
     ).catch((err) => {
       warn(true);
-      say("无法接收更新进度 · " + String(err));
+      say("无法接收更新进度 · " + String(err), true);
       return () => {};
     });
     return () => {
@@ -177,17 +265,18 @@ function App() {
     dark.addEventListener("change", apply);
     return () => dark.removeEventListener("change", apply);
   }, [mode]);
-  useEffect(() => {
-    if (message && !error) {
-      const id = setTimeout(() => say(""), 4000);
-      return () => clearTimeout(id);
-    }
-  }, [message, error]);
   const apps = data.apps;
   const updates = apps.filter(ready);
   const count = (i: number) =>
     apps.filter((r) => matches(r, events[r.binding.id], i)).length;
-  const selectedTab = tab === 2 && !count(2) ? 0 : tab;
+  const ignoredTab = filters.length;
+  const selectedTab =
+    (tab === 2 && !count(2)) || (tab === ignoredTab && !data.ignored.length)
+      ? 0
+      : tab;
+  const ignored = data.ignored.filter((path) =>
+    path.toLowerCase().includes(query.trim().toLowerCase()),
+  );
   const rows = apps
     .filter(
       (r) =>
@@ -221,12 +310,23 @@ function App() {
         ? "已添加 " + n + " 款软件，请核对 GitHub 仓库"
         : "扫描完成，未发现新的匹配软件";
     });
-  const ignore = (path: string) =>
+  const restore = (path: string) =>
+    run("恢复", async () => {
+      await api.ignore(path, true);
+      setToasts((old) => old.filter((t) => t.undoPath !== path));
+      const fresh = await api.boot();
+      set(fresh);
+      if (!fresh.ignored.length && tab === ignoredTab) filter(0);
+      return fresh.apps.some((r) => r.binding.executable === path)
+        ? "已恢复软件"
+        : "已取消忽略，下次扫描时可见";
+    });
+  const ignore = (path: string, name: string) =>
     run("忽略", async () => {
       await api.ignore(path);
       inbox((old) => old.filter((c) => c.report.app.executable !== path));
       await refresh();
-      return "已忽略，可在设置中恢复";
+      say("已忽略 " + name, false, path);
     });
   const verify = (id: string) =>
     run("确认", async () => {
@@ -279,7 +379,13 @@ function App() {
       try {
         const results = await api.start(targets);
         apply(results);
-        setNotice(results);
+        say(
+          summary(
+            results,
+            items.length === 1 ? items[0].binding.name : undefined,
+          ),
+          results.some((e) => e.stage !== "Completed" || !!e.warning),
+        );
       } catch (e) {
         const failures = targets.map(({ id }): Progress => ({
           id,
@@ -287,7 +393,7 @@ function App() {
           reason: String(e),
         }));
         apply(failures);
-        setNotice(failures);
+        say(summary(failures), true);
       } finally {
         const fresh = await api.list();
         set((old) => ({ ...old, apps: fresh }));
@@ -301,7 +407,7 @@ function App() {
   };
   const editRow = (id: string) => {
     confirmRows([]);
-    select(id);
+    select("");
     modal({ id });
   };
   const bind = async (b: Binding, id?: string) => {
@@ -428,33 +534,6 @@ function App() {
             </div>
           )}
         </header>
-        {page === 0 && !!notice.length && (
-          <div
-            role="status"
-            className={
-              "banner " +
-              (notice.some(failed)
-                ? "danger"
-                : notice.some((e) => e.stage === "PlanChanged" || e.warning)
-                  ? "amber"
-                  : "saved")
-            }
-          >
-            {notice.every((e) => e.stage === "Completed" && !e.warning) ? (
-              <CircleCheck />
-            ) : (
-              <CircleAlert />
-            )}
-            <span>{summary(notice)}</span>
-            <button
-              className="icon ghost"
-              aria-label="关闭更新提示"
-              onClick={() => setNotice([])}
-            >
-              <X />
-            </button>
-          </div>
-        )}
         {!loaded ? (
           <div className="empty">
             {error ? (
@@ -478,6 +557,14 @@ function App() {
                     </button>
                   ),
                 )}
+                {!!data.ignored.length && (
+                  <button
+                    aria-pressed={selectedTab === ignoredTab}
+                    onClick={() => filter(ignoredTab)}
+                  >
+                    已忽略 <span>({data.ignored.length})</span>
+                  </button>
+                )}
               </div>
               <label className="search">
                 <Search />
@@ -494,7 +581,26 @@ function App() {
                 )}
               </label>
             </div>
-            {!apps.length && !candidates.length ? (
+            {selectedTab === ignoredTab ? (
+              <div className="panel">
+                {ignored.map((path) => (
+                  <div key={path} className="between path">
+                    <div className="min-w-0">
+                      <strong>{path.split(/[\\/]/).pop()}</strong>
+                      <small>{path}</small>
+                    </div>
+                    <button
+                      className="small"
+                      disabled={disabled}
+                      onClick={() => restore(path)}
+                    >
+                      恢复
+                    </button>
+                  </div>
+                ))}
+                {!ignored.length && <p>没有符合条件的软件</p>}
+              </div>
+            ) : !apps.length && !candidates.length ? (
               <div className="welcome">
                 <WelcomeArt />
                 <h2>把软件更新放在一起</h2>
@@ -535,19 +641,22 @@ function App() {
                   const detail = event?.reason || event?.warning || t.error;
                   const stale = event?.stage === "PlanChanged";
                   return (
-                    <article className="item" key={b.id}>
+                    <article
+                      className="item"
+                      onClick={(e) => {
+                        if (!(e.target as Element).closest("button"))
+                          select(b.id);
+                      }}
+                      key={b.id}
+                    >
                       <div className="gridrow">
-                        <button
-                          className="identity"
-                          onClick={() => select(b.id)}
-                          title={b.repository}
-                        >
+                        <div className="identity" title={b.repository}>
                           <Tile name={b.name} />
                           <span>
                             <strong>{b.name}</strong>
                             <small>{b.repository}</small>
                           </span>
-                        </button>
+                        </div>
                         <div>
                           <div className="versions">
                             <code>
@@ -565,13 +674,22 @@ function App() {
                           </div>
                           <small>{modes[b.mode]}</small>
                         </div>
-                        <Status row={r} event={event} />
+                        <Status
+                          interactive={
+                            data.settings.installer_mode === "Interactive"
+                          }
+                          row={r}
+                          event={event}
+                        />
                         <div className="actions">
-                          {ready(r) ? (
+                          {!b.verified ? null : ready(r) ? (
                             <button
                               className="small tint"
                               disabled={disabled}
-                              onClick={() => update([r])}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                update([r]);
+                              }}
                             >
                               {failed(event) ? "重试" : "更新"}
                             </button>
@@ -579,14 +697,20 @@ function App() {
                             <button
                               className="small"
                               disabled={disabled}
-                              onClick={() => check(b.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                check(b.id);
+                              }}
                             >
                               重试
                             </button>
                           ) : null}
                           <button
                             className="icon ghost"
-                            onClick={() => select(b.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              select(b.id);
+                            }}
                             aria-label={"查看 " + b.name + " 详情"}
                           >
                             <ChevronRight />
@@ -599,7 +723,10 @@ function App() {
                           <button
                             className="small tint"
                             disabled={disabled}
-                            onClick={() => verify(b.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              verify(b.id);
+                            }}
                           >
                             <Check />
                             确认
@@ -607,14 +734,10 @@ function App() {
                           <button
                             className="small ghost"
                             disabled={disabled}
-                            onClick={() => editRow(b.id)}
-                          >
-                            改绑
-                          </button>
-                          <button
-                            className="small ghost"
-                            disabled={disabled}
-                            onClick={() => ignore(b.executable)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              ignore(b.executable, b.name);
+                            }}
                           >
                             忽略
                           </button>
@@ -633,9 +756,6 @@ function App() {
                               event.new_asset &&
                               " · " + event.new_asset}
                           </span>
-                          <button className="link" onClick={() => select(b.id)}>
-                            查看详情
-                          </button>
                         </div>
                       )}
                     </article>
@@ -643,7 +763,7 @@ function App() {
                 })}
               </div>
             )}
-            {!!candidates.length && (
+            {selectedTab !== ignoredTab && !!candidates.length && (
               <details className="unmatched">
                 <summary>
                   未匹配到 GitHub 的本机软件 ({candidates.length})
@@ -682,7 +802,7 @@ function App() {
                     <button
                       className="small ghost"
                       disabled={disabled}
-                      onClick={() => ignore(r.app.executable)}
+                      onClick={() => ignore(r.app.executable, r.app.name)}
                     >
                       不再显示
                     </button>
@@ -746,7 +866,7 @@ function App() {
                     className="link justify-self-start"
                     onClick={() => editRow(b.id)}
                   >
-                    修改关联仓库
+                    编辑信息
                   </button>
                 </section>
               ))}
@@ -769,7 +889,7 @@ function App() {
           row={current}
           event={lastEvent(current, events[drawer])}
           onClose={() => select("")}
-          onEdit={() => modal({ id: drawer })}
+          onEdit={() => editRow(drawer)}
           onCheck={() => check(drawer)}
           onUpdate={() => update([current])}
           onSave={(b) => run("保存", () => bind(b, drawer))}
@@ -787,32 +907,25 @@ function App() {
       {edit && (
         <Editor
           {...edit}
-          row={edit.id ? current : undefined}
+          row={apps.find((r) => r.binding.id === edit.id)}
           onClose={() => modal(undefined)}
           onSave={(b) => run("保存", () => bind(b, edit.id))}
           {...{ disabled, run }}
         />
       )}
-      {(busy || message) && (
-        <div
-          role="status"
-          className={"notice " + (error && !busy ? "problem" : "")}
-        >
-          {busy ? (
-            <LoaderCircle className="animate-spin" />
-          ) : error ? (
-            <CircleAlert />
-          ) : (
-            <CircleCheck />
-          )}
-          <span>{busy ? message || busy + "中…" : message}</span>
-          {!busy && (
-            <button aria-label="关闭提示" onClick={() => say("")}>
-              <X />
-            </button>
-          )}
-        </div>
-      )}
+      <div className="toast-stack">
+        {toasts.map((item) => (
+          <ToastItem
+            key={item.id}
+            item={item}
+            disabled={disabled}
+            restore={restore}
+            dismiss={() =>
+              setToasts((old) => old.filter((t) => t.id !== item.id))
+            }
+          />
+        ))}
+      </div>
     </div>
   );
 }
