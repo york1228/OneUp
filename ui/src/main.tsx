@@ -35,11 +35,21 @@ import {
   type Run,
 } from "./api";
 import { modes, sections, filters, stages, statuses } from "./zh";
-import { ready, matches, failed, lastEvent, summary, reason } from "./state";
-import { Details, Editor, Overlay } from "./overlays";
+import {
+  selection,
+  ready,
+  matches,
+  failed,
+  lastEvent,
+  summary,
+  reason,
+} from "./state";
+import { ReleaseBody, Details, Editor, Overlay } from "./overlays";
 import { SettingsPage } from "./settings";
 import { WelcomeArt } from "./welcome";
-import { countdown, type Toast } from "./toast";
+import { highlights, shouldShowNotes } from "./releaseNotes";
+import type { SelfUpdate } from "./api";
+import { enqueue, countdown, type Toast } from "./toast";
 import "./style.css";
 
 const empty: Bootstrap = {
@@ -176,7 +186,8 @@ function Status({
     </div>
   );
 }
-function Tile({ name }: { name: string }) {
+function Tile({ name, src }: { name: string; src?: string | null }) {
+  if (src) return <img className="tile" src={src} alt="" />;
   return (
     <span className={"tile color" + (name.charCodeAt(0) % 5)}>
       {name.slice(0, 1).toUpperCase()}
@@ -194,9 +205,40 @@ function App() {
     [error, warn] = useState(false),
     [toasts, setToasts] = useState<Toast[]>([]);
   const serial = useRef(0);
-  const say = (text: string, warning = false, undoPath?: string) => {
-    const item = { id: serial.current++, text, warning, undoPath };
-    setToasts((old) => [...old, item]);
+  const [selected, choose] = useState<string[]>([]);
+  const [notes, showNotes] = useState(false);
+  const [upgrade, offer] = useState<SelfUpdate>();
+  const [images, storeImages] = useState<Record<string, string | null>>({});
+  const imageKey = (b: Row["binding"]) =>
+    JSON.stringify([b.id, b.repository, b.executable]);
+  const fetched = useRef(new Set<string>());
+  useEffect(() => {
+    const queue = data.apps
+      .map((a) => a.binding)
+      .filter((b) => !fetched.current.has(imageKey(b)));
+    let stopped = false;
+    async function worker() {
+      while (!stopped && queue.length) {
+        const b = queue.shift()!;
+        const key = imageKey(b);
+        fetched.current.add(key);
+        const src = await api.icon(b.id).catch(() => null);
+        if (src) storeImages((old) => ({ ...old, [key]: src }));
+      }
+    }
+    for (let i = 0; i < 4; i++) void worker();
+    return () => {
+      stopped = true;
+    };
+  }, [data.apps]);
+  const say = (
+    text: string,
+    warning = false,
+    undoPath?: string,
+    count?: number,
+  ) => {
+    const item = { id: serial.current++, text, warning, undoPath, count };
+    setToasts((old) => enqueue(old, [item]));
   };
   const [loaded, load] = useState(false),
     [time, checked] = useState(""),
@@ -236,7 +278,17 @@ function App() {
       load(true);
       return;
     }
-    void run("加载", refresh);
+    void run("加载", async () => {
+      const boot = await api.boot();
+      const seen = boot.settings.last_seen_app_version;
+      if (shouldShowNotes(seen, version, boot.apps.length)) showNotes(true);
+      else if (!seen) {
+        boot.settings.last_seen_app_version = version;
+        await api.settings(boot.settings);
+      }
+      set(boot);
+      load(true);
+    });
     const closing = listen("oneup://busy", () => {
       warn(false);
       say("正在更新，请等待任务完成再关闭 OneUp");
@@ -287,6 +339,26 @@ function App() {
           .includes(query.trim().toLowerCase()),
     )
     .sort((a, b) => Number(ready(b)) - Number(ready(a)));
+  const { picked, targets, unverified } = selection(rows, selected, updates);
+  const checkSelf = () =>
+    run("检查 OneUp 更新", async () => {
+      const info = await api.checkSelf();
+      if (!info.update_available)
+        return "当前已是最新版本 v" + info.current_version;
+      offer(info);
+    });
+  const closeNotes = () => {
+    if (data.settings.last_seen_app_version === version) {
+      showNotes(false);
+      return;
+    }
+    void run("保存", async () => {
+      const settings = { ...data.settings, last_seen_app_version: version };
+      await api.settings(settings);
+      set((old) => ({ ...old, settings }));
+      showNotes(false);
+    });
+  };
   const current = apps.find((r) => r.binding.id === drawer);
   const disabled = !!busy;
   const unmatched = candidates.filter(({ report: r }) =>
@@ -328,14 +400,22 @@ function App() {
       await refresh();
       say("已忽略 " + name, false, path);
     });
-  const verify = (id: string) =>
+  const verify = (items: Row[]) =>
     run("确认", async () => {
-      await api.verify([id]);
+      await api.verify(items.map((r) => r.binding.id));
+      choose([]);
       await refresh();
-      return "已确认软件来源";
+      say(
+        items.length === 1
+          ? "已确认 " + items[0].binding.name
+          : "已确认 " + items.length + " 款软件",
+        false,
+        undefined,
+        items.length,
+      );
     });
   const check = (id?: string) =>
-    run("检查更新", async () => {
+    run(id === undefined ? "检查更新" : "检查 " + id, async () => {
       const r = await api.check(id);
       rate(r.quota);
       set((old) => ({
@@ -349,6 +429,14 @@ function App() {
           Object.entries(old).filter(([key]) => id && id !== key),
         ),
       );
+      if (id !== undefined) {
+        const row = r.items[0];
+        if (row.report.error)
+          throw new Error(
+            row.binding.name + " 检查失败 · " + reason(row.report.error),
+          );
+        return "已检查 " + row.binding.name;
+      }
       checked(
         new Date().toLocaleTimeString("zh-CN", {
           hour: "2-digit",
@@ -367,6 +455,7 @@ function App() {
       const ids = items
         .filter((r) => !r.binding.verified)
         .map((r) => r.binding.id);
+      choose([]);
       confirmRows([]);
       select("");
       if (ids.length) await api.verify(ids);
@@ -425,7 +514,7 @@ function App() {
       filter(0);
     }
 
-    return id ? "关联已保存" : "已添加 " + b.name;
+    return id ? "已保存 " + b.name + " 的设置" : "已添加 " + b.name;
   };
   return (
     <div className="shell">
@@ -470,7 +559,18 @@ function App() {
               );
             })}
           </div>
-          <button className="quota" onClick={() => go(1)}>
+          <button
+            className="quota"
+            title="匿名访问每小时限查 60 次（整点自动恢复）；点击前往设置配置免费 GitHub Token 可提升至 5000 次/小时"
+            onClick={() => {
+              go(1);
+              requestAnimationFrame(() => {
+                const el = document.getElementById("github-token");
+                el?.focus();
+                el?.scrollIntoView({ behavior: "smooth", block: "center" });
+              });
+            }}
+          >
             <GitBranch size={15} />
             {quota.remaining != null
               ? "GitHub 剩余 " +
@@ -489,9 +589,18 @@ function App() {
               }
             />
           </button>
-          <div className="version">
+          <button
+            disabled={disabled}
+            className="version ghost"
+            title="检查 OneUp 更新"
+            onClick={checkSelf}
+          >
             OneUp <code>v{version}</code>
-          </div>
+            <RefreshCw
+              size={12}
+              className={busy === "检查 OneUp 更新" ? "animate-spin" : ""}
+            />
+          </button>
         </footer>
       </aside>
       <main key={page}>
@@ -506,26 +615,44 @@ function App() {
           </div>
           {page === 0 && (
             <div className="actions">
-              <button disabled={disabled} onClick={scan}>
-                <ScanLine />
-                扫描本机
-              </button>
+              {picked.length ? (
+                <>
+                  <button className="link" onClick={() => choose([])}>
+                    取消选择
+                  </button>
+                  {!!unverified.length && (
+                    <button
+                      disabled={disabled}
+                      onClick={() => verify(unverified)}
+                    >
+                      批量确认 ({unverified.length})
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button disabled={disabled} onClick={scan}>
+                    <ScanLine />
+                    扫描本机
+                  </button>
+                  <button
+                    disabled={disabled || !apps.length}
+                    onClick={() => check()}
+                  >
+                    <RefreshCw
+                      className={busy === "检查更新" ? "animate-spin" : ""}
+                    />
+                    检查更新
+                  </button>
+                </>
+              )}
               <button
-                disabled={disabled || !apps.length}
-                onClick={() => check()}
-              >
-                <RefreshCw
-                  className={busy === "检查更新" ? "animate-spin" : ""}
-                />
-                检查更新
-              </button>
-              <button
-                className={updates.length ? "primary" : ""}
-                disabled={disabled || !updates.length}
-                onClick={() => update(updates)}
+                className={targets.length ? "primary" : ""}
+                disabled={disabled || !targets.length}
+                onClick={() => update(targets)}
               >
                 <ArrowUp />
-                全部更新 ({updates.length})
+                {picked.length ? "更新已选" : "全部更新"} ({targets.length})
               </button>
               <button disabled={disabled} onClick={() => modal({})}>
                 <Plus />
@@ -551,7 +678,10 @@ function App() {
                     <button
                       key={label}
                       aria-pressed={selectedTab === i}
-                      onClick={() => filter(i)}
+                      onClick={() => {
+                        choose([]);
+                        filter(i);
+                      }}
                     >
                       {label} <span>{count(i)}</span>
                     </button>
@@ -560,7 +690,10 @@ function App() {
                 {!!data.ignored.length && (
                   <button
                     aria-pressed={selectedTab === ignoredTab}
-                    onClick={() => filter(ignoredTab)}
+                    onClick={() => {
+                      choose([]);
+                      filter(ignoredTab);
+                    }}
                   >
                     已忽略 <span>({data.ignored.length})</span>
                   </button>
@@ -572,7 +705,10 @@ function App() {
                   aria-label="搜索软件或仓库"
                   placeholder="搜索软件或仓库"
                   value={query}
-                  onChange={(e) => search(e.target.value)}
+                  onChange={(e) => {
+                    choose([]);
+                    search(e.target.value);
+                  }}
                 />
                 {query && (
                   <button aria-label="清空搜索" onClick={() => search("")}>
@@ -630,6 +766,23 @@ function App() {
             ) : (
               <div className="panel list">
                 <div className="gridrow legend">
+                  <input
+                    className="pick"
+                    type="checkbox"
+                    aria-label="全选当前列表"
+                    onClick={(e) => e.stopPropagation()}
+                    checked={picked.length === rows.length}
+                    ref={(el) => {
+                      if (el)
+                        el.indeterminate =
+                          picked.length > 0 && picked.length < rows.length;
+                    }}
+                    onChange={(e) =>
+                      choose(
+                        e.target.checked ? rows.map((r) => r.binding.id) : [],
+                      )
+                    }
+                  />
                   <span>软件 / GitHub 仓库</span>
                   <span>本地版本 / 最新版本</span>
                   <span>状态</span>
@@ -650,10 +803,29 @@ function App() {
                       key={b.id}
                     >
                       <div className="gridrow">
+                        <input
+                          type="checkbox"
+                          className="pick"
+                          aria-label={"选择 " + b.name}
+                          checked={selected.includes(b.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) =>
+                            choose(
+                              e.target.checked
+                                ? [...selected, b.id]
+                                : selected.filter((id) => id !== b.id),
+                            )
+                          }
+                        />
                         <div className="identity" title={b.repository}>
-                          <Tile name={b.name} />
+                          <Tile name={b.name} src={images[imageKey(b)]} />
                           <span>
-                            <strong>{b.name}</strong>
+                            <span className="nameplate">
+                              <strong>{b.name}</strong>
+                              {!b.verified && (
+                                <span className="fresh">新发现</span>
+                              )}
+                            </span>
                             <small>{b.repository}</small>
                           </span>
                         </div>
@@ -682,7 +854,31 @@ function App() {
                           event={event}
                         />
                         <div className="actions">
-                          {!b.verified ? null : ready(r) ? (
+                          {!b.verified ? (
+                            <>
+                              <button
+                                className="small tint"
+                                disabled={disabled}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  verify([r]);
+                                }}
+                              >
+                                <Check />
+                                确认
+                              </button>
+                              <button
+                                className="small ghost"
+                                disabled={disabled}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  ignore(b.executable, b.name);
+                                }}
+                              >
+                                忽略
+                              </button>
+                            </>
+                          ) : ready(r) ? (
                             <button
                               className="small tint"
                               disabled={disabled}
@@ -717,32 +913,6 @@ function App() {
                           </button>
                         </div>
                       </div>
-                      {!b.verified && (
-                        <div className="review">
-                          <span>新发现 · 请核对</span>
-                          <button
-                            className="small tint"
-                            disabled={disabled}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              verify(b.id);
-                            }}
-                          >
-                            <Check />
-                            确认
-                          </button>
-                          <button
-                            className="small ghost"
-                            disabled={disabled}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              ignore(b.executable, b.name);
-                            }}
-                          >
-                            忽略
-                          </button>
-                        </div>
-                      )}
                       {detail && (
                         <div
                           className={
@@ -813,6 +983,8 @@ function App() {
           </>
         ) : (
           <SettingsPage
+            checkSelf={checkSelf}
+            showNotes={() => showNotes(true)}
             {...{ data, run, rate, refresh, disabled }}
             onImport={() => {
               inbox([]);
@@ -885,6 +1057,13 @@ function App() {
       )}
       {current && !edit && !pending.length && (
         <Details
+          checking={busy === "检查 " + drawer}
+          icon={
+            <Tile
+              name={current.binding.name}
+              src={images[imageKey(current.binding)]}
+            />
+          }
           key={current.binding.id}
           row={current}
           event={lastEvent(current, events[drawer])}
@@ -912,6 +1091,83 @@ function App() {
           onSave={(b) => run("保存", () => bind(b, edit.id))}
           {...{ disabled, run }}
         />
+      )}
+      {notes && (
+        <Overlay
+          title={"OneUp v" + version + " 更新了什么"}
+          onClose={closeNotes}
+        >
+          <div className="drawerbody">
+            <ul className="highlights">
+              {highlights.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+            <div className="between">
+              <button
+                className="link"
+                onClick={() =>
+                  run("打开 GitHub", () =>
+                    api.external(
+                      "https://github.com/york1228/OneUp/releases/tag/v" +
+                        version,
+                    ),
+                  )
+                }
+              >
+                在 GitHub 查看发布说明 ↗
+              </button>
+              <button
+                disabled={disabled}
+                className="primary"
+                onClick={closeNotes}
+              >
+                我知道了
+              </button>
+            </div>
+          </div>
+        </Overlay>
+      )}
+      {upgrade && (
+        <Overlay
+          title={"发现 OneUp v" + upgrade.latest_version}
+          onClose={() => {
+            if (!disabled) offer(undefined);
+          }}
+        >
+          <div className="drawerbody">
+            <div className="markdown mb-5">
+              <ReleaseBody
+                repo="https://github.com/york1228/OneUp"
+                notes={upgrade.release_notes || "此版本没有发布说明。"}
+                open={(href) => run("打开链接", () => api.external(href))}
+              />
+            </div>
+            <div className="between">
+              <button
+                className="link"
+                onClick={() =>
+                  run("打开 GitHub", () => api.external(upgrade.release_url))
+                }
+              >
+                查看发布页 ↗
+              </button>
+              {upgrade.download_url && upgrade.checksum_url ? (
+                <button
+                  disabled={disabled}
+                  className="primary"
+                  onClick={() =>
+                    run("升级", () => api.installSelf(upgrade.latest_version))
+                  }
+                >
+                  {busy === "升级" ? "正在下载并校验…" : "立即下载并升级"}
+                </button>
+              ) : (
+                <span>安装包或校验文件尚未发布</span>
+              )}
+            </div>
+          </div>
+        </Overlay>
       )}
       <div className="toast-stack">
         {toasts.map((item) => (

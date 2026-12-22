@@ -1,7 +1,7 @@
 {
   "name": "oneup-ui",
   "private": true,
-  "version": "0.1.2",
+  "version": "0.1.3",
   "license": "GPL-3.0-only",
   "repository": "https://github.com/york1228/OneUp",
   "type": "module",

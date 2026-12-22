@@ -26,6 +26,8 @@ import {
 
 import { size } from "./state";
 type Props = {
+  checkSelf: () => void;
+  showNotes: () => void;
   data: Bootstrap;
   disabled: boolean;
   rate: (q: Quota) => void;
@@ -157,6 +159,8 @@ function CacheCard({
   );
 }
 export function SettingsPage({
+  checkSelf,
+  showNotes,
   data,
   disabled,
   rate,
@@ -261,7 +265,7 @@ export function SettingsPage({
           )}
         </details>
       </section>
-      <section className="panel">
+      <section id="github-token" tabIndex={-1} className="panel">
         <h3>
           <KeyRound />
           网络与 GitHub 令牌
@@ -416,6 +420,12 @@ export function SettingsPage({
           <Info />
           关于 OneUp
         </h3>
+        <div className="actions">
+          <button onClick={checkSelf}>检查 OneUp 更新</button>
+          <button className="link" onClick={showNotes}>
+            查看本版更新说明
+          </button>
+        </div>
         <div className="between">
           <span>
             OneUp v{version} · {license}

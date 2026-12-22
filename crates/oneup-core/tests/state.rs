@@ -201,3 +201,27 @@ fn cache_uses_owned_folders_and_skips_directory_links() -> anyhow::Result<()> {
     assert_eq!(paths.webview, dir.path().join("home/webview"));
     Ok(())
 }
+
+#[test]
+fn legacy_settings_keep_preferences_and_remember_version() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let paths = AppPaths::new(dir.path());
+    let store = StateStore::open(&paths)?;
+    rusqlite::Connection::open(&paths.database)?.execute(
+        "REPLACE INTO app_settings VALUES(1,?)",
+        [r#"{"auto_clean_downloads":false}"#],
+    )?;
+    let mut s = store.settings()?;
+    assert!(!s.auto_clean_downloads);
+    assert_eq!(s.last_seen_app_version, None);
+    s.last_seen_app_version = Some("0.1.3".into());
+    store.set_settings(&s)?;
+    assert_eq!(
+        StateStore::open(&paths)?
+            .settings()?
+            .last_seen_app_version
+            .as_deref(),
+        Some("0.1.3")
+    );
+    Ok(())
+}

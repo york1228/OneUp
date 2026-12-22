@@ -75,6 +75,7 @@ export type CacheStatus = {
   file_count: number;
 };
 export type Settings = {
+  last_seen_app_version?: string | null;
   installer_mode: "Silent" | "Interactive";
   download_cache_dir: string | null;
   auto_clean_downloads: boolean;
@@ -133,7 +134,21 @@ export function fields(row: Row): Binding {
   };
 }
 const json = [{ name: "OneUp 配置", extensions: ["json"] }];
+export type SelfUpdate = {
+  current_version: string;
+  latest_version: string;
+  update_available: boolean;
+  release_notes: string;
+  release_url: string;
+  asset_name: string | null;
+  download_url: string | null;
+  checksum_url: string | null;
+};
 export const api = {
+  icon: (id: string) => invoke<string | null>("get_app_icon", { id }),
+  checkSelf: () => invoke<SelfUpdate>("check_self_update"),
+  installSelf: (version: string) =>
+    invoke<void>("install_self_update", { version }),
   boot: () => invoke<Bootstrap>("get_bootstrap_state"),
   list: () => invoke<Row[]>("list_managed_apps"),
   detail: (id: string) => invoke<Detail>("get_app_detail", { id }),
@@ -150,7 +165,9 @@ export const api = {
     }),
   remove: (id: string) => invoke<boolean>("remove_managed_app", { id }),
   check: (id?: string) =>
-    invoke<Response<Row>>("check_updates", { id: id ?? null }),
+    id === undefined
+      ? invoke<Response<Row>>("check_updates")
+      : invoke<Response<Row>>("check_app_update", { id }),
   start: (targets: Target[]) =>
     targets.length === 1
       ? invoke<Progress[]>("start_update", { target: targets[0] })

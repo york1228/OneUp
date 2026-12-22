@@ -214,12 +214,11 @@ impl Desktop {
     pub async fn check(&self, id: Option<String>) -> Result<Response<Row>> {
         let client = self.github()?;
         let mut items = vec![];
-        for app in self
-            .store
-            .apps()?
-            .into_iter()
-            .filter(|a| id.as_ref().is_none_or(|id| id == &a.id))
-        {
+        let targets = match id {
+            Some(id) => vec![self.get(&id)?],
+            None => self.store.apps()?,
+        };
+        for app in targets {
             let row = self.row(app, Some(&client)).await?;
             if let Some(local) = &row.report.local {
                 self.store.set_version(&row.binding.id, &local.normalized)?;
@@ -264,7 +263,11 @@ impl Desktop {
         let mut added = Vec::new();
         let mut unmatched = Vec::new();
         for r in reports {
-            if !r.app.executable.is_file() {
+            if r.repository
+                .as_deref()
+                .is_some_and(|r| r.eq_ignore_ascii_case("york1228/OneUp"))
+                || !r.app.executable.is_file()
+            {
                 continue;
             }
             if !high(&r) {
@@ -550,7 +553,7 @@ mod tests {
             Arc::new(MemorySecrets::default()),
         )?;
         let mut reports = vec![];
-        for name in ["High", "Low"] {
+        for name in ["High", "Low", "Renamed"] {
             let path = dir.path().join(format!("{name}.exe"));
             fs::write(&path, b"stub")?;
             let app = ManagedApp::new(
@@ -560,6 +563,9 @@ mod tests {
                 "org/test".into(),
             )?;
             let mut r = d.row(app, None).await?.report;
+            if name == "Renamed" {
+                r.repository = Some("YORK1228/oneup".into());
+            }
             if name == "High" {
                 r.matched_asset = Some("test-windows.zip".into());
             }

@@ -35,11 +35,13 @@ type Common = {
 export function Overlay({
   title,
   drawer = false,
+  icon,
   onClose,
   children,
 }: {
   title: string;
   drawer?: boolean;
+  icon?: ReactNode;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -73,7 +75,10 @@ export function Overlay({
         }}
       >
         <div className="dialoghead">
-          <h2>{title}</h2>
+          <h2 className="flex items-center gap-3">
+            {icon}
+            {title}
+          </h2>
           <button className="ghost icon" onClick={onClose} aria-label="关闭">
             <X />
           </button>
@@ -216,7 +221,41 @@ export function Editor({
   );
 }
 
+export function ReleaseBody({
+  notes,
+  repo,
+  open,
+}: {
+  notes: string;
+  repo: string;
+  open: (href: string) => void;
+}) {
+  return (
+    <Markdown
+      remarkPlugins={[gfm]}
+      skipHtml
+      components={{
+        a: ({ href, children }) => (
+          <a
+            href={href}
+            onClick={(e) => {
+              e.preventDefault();
+              if (href) void open(new URL(href, repo + "/").href);
+            }}
+          >
+            {children}
+          </a>
+        ),
+        img: ({ alt }) => <span>{alt}</span>,
+      }}
+    >
+      {notes}
+    </Markdown>
+  );
+}
 export function Details({
+  icon,
+  checking,
   row,
   event,
   onClose,
@@ -230,6 +269,8 @@ export function Details({
 }: Common & {
   row: Row;
   event?: Progress;
+  icon: ReactNode;
+  checking: boolean;
   onCheck: () => void;
   onEdit: () => void;
   onUpdate: () => void;
@@ -256,7 +297,7 @@ export function Details({
   const repo = "https://github.com/" + b.repository;
   const patch = (x: Partial<Binding>) => onSave({ ...fields(row), ...x });
   return (
-    <Overlay drawer title={b.name} onClose={onClose}>
+    <Overlay drawer icon={icon} title={b.name} onClose={onClose}>
       <div className="drawerbody">
         <div className="flex gap-2 items-center flex-wrap">
           <button className="link" onClick={() => open(repo)}>
@@ -265,6 +306,7 @@ export function Details({
           </button>
           <em>{modes[b.mode]}</em>
         </div>
+        {checking && <p role="status">正在检查 {b.name}...</p>}
         <div className="actions my-5 flex-wrap">
           {r.status === "UpdateAvailable" && (
             <button className="primary" disabled={disabled} onClick={onUpdate}>
@@ -355,17 +397,25 @@ export function Details({
               disabled={disabled}
               onChange={(e) => patch({ include_prerelease: e.target.checked })}
             />
-            接收预发布版
+            接收预发布版{" "}
+            <span
+              className="help"
+              title="开启后会一并提醒 beta / rc 等测试尝鲜版，可能不如正式版稳定"
+            >
+              ?
+            </span>
           </label>
-          <button
-            className="small"
-            disabled={disabled || (!r.latest && !b.skipped_tag)}
-            onClick={() =>
-              patch({ skipped_tag: b.skipped_tag ? null : r.latest })
-            }
-          >
-            {b.skipped_tag ? "取消跳过 " + b.skipped_tag : "跳过此版本"}
-          </button>
+          {(b.skipped_tag || r.status === "UpdateAvailable") && (
+            <button
+              className="small"
+              disabled={disabled || (!r.latest && !b.skipped_tag)}
+              onClick={() =>
+                patch({ skipped_tag: b.skipped_tag ? null : r.latest })
+              }
+            >
+              {b.skipped_tag ? "取消跳过 " + b.skipped_tag : "跳过此版本"}
+            </button>
+          )}
         </div>
         <section>
           <div className="between">
@@ -373,26 +423,7 @@ export function Details({
           </div>
           <div className="panel markdown">
             {notes ? (
-              <Markdown
-                remarkPlugins={[gfm]}
-                skipHtml
-                components={{
-                  a: ({ href, children }) => (
-                    <a
-                      href={href}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        if (href) void open(new URL(href, repo + "/").href);
-                      }}
-                    >
-                      {children}
-                    </a>
-                  ),
-                  img: ({ alt }) => <span>{alt}</span>,
-                }}
-              >
-                {notes}
-              </Markdown>
+              <ReleaseBody notes={notes} repo={repo} open={open} />
             ) : (
               <p>
                 {r.latest ? "该版本没有发布说明" : "检查更新后可查看发布说明"}

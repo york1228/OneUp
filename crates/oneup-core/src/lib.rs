@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod desktop;
+pub mod icons;
 pub mod resolver;
 pub mod rules;
 pub mod scanner;

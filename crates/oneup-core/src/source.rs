@@ -126,7 +126,10 @@ impl GitHubReleaseSource {
             .ok_or_else(|| "GitHub 未返回配额".into())
     }
 
-    async fn get<T: serde::de::DeserializeOwned>(&self, path: String) -> Result<Option<T>, String> {
+    pub(crate) async fn get<T: serde::de::DeserializeOwned>(
+        &self,
+        path: String,
+    ) -> Result<Option<T>, String> {
         let request = self.client.get(format!("https://api.github.com/{path}"));
         self.fetch(path, request).await
     }

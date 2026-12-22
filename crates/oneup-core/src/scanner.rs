@@ -339,6 +339,7 @@ pub fn discover(options: &ScanOptions) -> Vec<App> {
         }
     }
     let mut result: Vec<_> = apps.into_values().collect();
+    result.retain(|a| !label(&a.executable).eq_ignore_ascii_case("oneup-desktop.exe"));
     result.sort_by_key(|a| key(&a.name));
     result
 }

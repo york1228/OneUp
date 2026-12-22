@@ -120,3 +120,12 @@ export function summary(events: Progress[], name?: string) {
   }
   return parts.join(" · ");
 }
+
+export function selection(rows: Row[], ids: string[], updates: Row[]) {
+  const picked = rows.filter((r) => ids.includes(r.binding.id));
+  return {
+    picked,
+    targets: picked.length ? picked.filter(ready) : updates,
+    unverified: picked.filter((r) => !r.binding.verified),
+  };
+}

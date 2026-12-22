@@ -216,3 +216,20 @@ async fn ambiguous_fingerprint_requires_unique_asset() {
     assert_eq!(r.repository.as_deref(), Some("b/BatteryHub"));
     assert_eq!(r.confidence, Confidence::High);
 }
+
+#[test]
+fn discover_excludes_oneup() -> anyhow::Result<()> {
+    let dir = fixture();
+    for file in ["ONEUP-desktop.exe", "other.exe"] {
+        fs::write(dir.path().join(file), [])?;
+    }
+    let apps = discover(&ScanOptions {
+        cli_dirs: vec![dir.path().into()],
+        directories: vec![],
+        registry: false,
+        ..Default::default()
+    });
+    assert_eq!(apps.len(), 1);
+    assert!(apps[0].executable.ends_with("other.exe"));
+    Ok(())
+}

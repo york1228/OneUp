@@ -47,11 +47,11 @@ test("toast timeout pauses on hover and keeps its remaining duration", (t) => {
   success.pause();
   t.mock.timers.tick(3000);
   success.resume();
-  t.mock.timers.tick(1499);
+  t.mock.timers.tick(999);
   assert.deepEqual(expired, []);
   t.mock.timers.tick(1);
   assert.deepEqual(expired, ["success"]);
-  t.mock.timers.tick(500);
+  t.mock.timers.tick(1000);
   assert.deepEqual(expired, ["success", "warning"]);
   assert.match(
     summary([{ stage: "Completed", new_version: "v2.0" }], "Demo"),

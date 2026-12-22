@@ -158,6 +158,8 @@ fn enabled() -> bool {
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen_app_version: Option<String>,
     pub scan_roots: Vec<PathBuf>,
     pub exclude_patterns: Vec<String>,
     pub proxy: ProxyMode,
@@ -168,6 +170,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            last_seen_app_version: None,
             scan_roots: vec![],
             exclude_patterns: vec![],
             proxy: ProxyMode::System,
@@ -423,16 +426,19 @@ impl StateStore {
         Ok(())
     }
     pub fn export(&self) -> Result<String> {
+        let mut settings = self.settings()?;
+        settings.last_seen_app_version = None;
         Ok(serde_json::to_string_pretty(&AppManifest {
             schema_version: 1,
             apps: self.apps()?,
             ignored: self.ignored()?,
-            settings: self.settings()?,
+            settings,
         })?)
     }
     /// Merge bindings by ID atomically. Cache and history remain local.
     pub fn import(&self, text: &str) -> Result<()> {
-        let m: AppManifest = serde_json::from_str(text)?;
+        let mut m: AppManifest = serde_json::from_str(text)?;
+        m.settings.last_seen_app_version = self.settings()?.last_seen_app_version;
         ensure!(m.schema_version == 1, "Unsupported manifest");
         m.settings.validate()?;
         let mut c = self.db();

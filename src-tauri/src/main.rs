@@ -67,7 +67,24 @@ command!(update_app_config(d,id:String,binding:Binding)->String{d.save(Some(id),
 command!(remove_managed_app(d,id:String)->bool{d.store.remove(&id)});
 command!(ignore_app(d,path:String)->(){d.ignore(path)});
 command!(unignore_app(d,path:String)->(){d.store.set_ignored(&path,false)});
-command!(check_updates(d,id:Option<String>)->Response<Row>{d.check(id).await});
+command!(check_updates(d)->Response<Row>{d.check(None).await});
+command!(check_app_update(d,id:String)->Response<Row>{d.check(Some(id)).await});
+command!(get_app_icon(d,id:String)->Option<String>{Ok(oneup_core::icons::get(&d,&d.get(&id)?).await)});
+command!(check_self_update(d)->updater::self_update::SelfUpdate{d.check_self_update().await});
+command!(install_self_update(d,app:AppHandle,version:String)->(){
+ let lock=app.state::<UpdateLock>();
+ let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+ let installer=d.self_installer(&version).await?;
+ let mut command=std::process::Command::new(installer);
+ #[cfg(windows)] {
+ use std::os::windows::process::CommandExt;
+ command.creation_flags(0x00000008 | 0x00000200);
+ }
+ use std::process::Stdio;
+ command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+ app.exit(0);
+ Ok(())
+});
 command!(start_update(d,app:AppHandle,target:Target)->Vec<Progress>{execute(d,app,vec![target]).await});
 command!(start_batch_update(d,app:AppHandle,targets:Vec<Target>)->Vec<Progress>{execute(d,app,targets).await});
 command!(get_settings(d)->Settings{d.store.settings()});
@@ -120,6 +137,30 @@ fn json_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// Tao's set_window_icon sends ICON_SMALL only. Windows uses ICON_BIG for
+// the taskbar and Alt+Tab. Tauri's winres embeds the ICO as group 32512.
+#[cfg(windows)]
+fn set_taskbar_icon(window: &tauri::WebviewWindow) -> Result<()> {
+    use windows_sys::Win32::{System::LibraryLoader::GetModuleHandleW, UI::WindowsAndMessaging::*};
+    let hwnd = window.hwnd()?.0;
+    // LR_SHARED keeps this resource alive for the window's entire lifetime.
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        ensure!(!module.is_null(), "Missing executable module");
+        let icon = LoadImageW(
+            module,
+            IDI_APPLICATION,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE | LR_SHARED,
+        );
+        ensure!(!icon.is_null(), "Missing taskbar icon resource");
+        SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+    }
+    Ok(())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(UpdateLock::default())
@@ -150,9 +191,17 @@ fn main() {
                 }
             });
             app.manage(d);
-            tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
-                .data_directory(webview)
-                .build()?;
+            let window =
+                tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                    .data_directory(webview)
+                    .build()?;
+            if let Some(icon) = app.default_window_icon() {
+                window.set_icon(icon.clone())?;
+            }
+            #[cfg(windows)]
+            if let Err(error) = set_taskbar_icon(&window) {
+                eprintln!("Taskbar icon unavailable: {error}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -168,6 +217,10 @@ fn main() {
             ignore_app,
             unignore_app,
             check_updates,
+            check_app_update,
+            get_app_icon,
+            check_self_update,
+            install_self_update,
             start_update,
             start_batch_update,
             get_settings,

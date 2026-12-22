@@ -3,6 +3,7 @@ pub use cache::sweep;
 mod download;
 mod files;
 mod installer;
+pub mod self_update;
 #[cfg(windows)]
 mod windows;
 pub use installer::{InstallerFlavor, InstallerLauncher, InstallerPlan, NativeLauncher};

@@ -522,9 +522,10 @@ header p {
 }
 .gridrow {
   display: grid;
-  grid-template-columns:
-    minmax(190px, 1.15fr) minmax(155px, 1fr) minmax(100px, 0.62fr)
-    100px;
+  grid-template-columns: 16px minmax(150px, 1.2fr) minmax(124px, 1fr) minmax(
+      90px,
+      0.65fr
+    ) 158px;
   align-items: center;
   gap: 12px;
   padding: 0 20px;
@@ -536,7 +537,8 @@ header p {
   color: var(--muted);
 }
 .legend span:last-child {
-  text-align: center;
+  text-align: right;
+  padding-right: 36px;
 }
 .item,
 .candidate {
@@ -560,7 +562,6 @@ header p {
   color: light-dark(#92540a, #ffc36d);
 }
 .row-reason,
-.review,
 .cache-path {
   display: flex;
   align-items: center;
@@ -575,8 +576,7 @@ header p {
   flex: 1;
   min-width: 0;
 }
-.row-reason,
-.review {
+.row-reason {
   padding: 0 22px 14px 72px;
 }
 .row-reason span {
@@ -584,14 +584,6 @@ header p {
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-.review {
-  font-size: 12px;
-  color: var(--blue);
-  gap: 5px;
-}
-.review span {
-  margin-right: 10px;
 }
 .unmatched {
   margin-top: 24px;
@@ -1073,8 +1065,7 @@ section + section {
   .search {
     width: 180px;
   }
-  .row-reason,
-  .review {
+  .row-reason {
     padding-left: 61px;
   }
   .welcome {
@@ -1101,7 +1092,7 @@ section + section {
     height: 33px;
   }
   .gridrow {
-    grid-template-columns: minmax(160px, 1fr) 125px 90px 75px;
+    grid-template-columns: 16px minmax(135px, 1fr) 115px 85px 146px;
   }
   header,
   .tools {
@@ -1127,4 +1118,51 @@ section + section {
     animation: none !important;
     transition: none !important;
   }
+}
+
+.pick {
+  width: 15px;
+  height: 15px;
+  cursor: pointer;
+  accent-color: var(--blue);
+}
+.nameplate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.fresh,
+.help {
+  flex: none;
+  color: var(--blue);
+  background: var(--hover);
+  font-size: 11px;
+  border-radius: 12px;
+  padding: 1px 6px;
+}
+.help {
+  cursor: help;
+}
+.item .actions button.small {
+  padding-inline: 8px;
+}
+.identity small {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.highlights {
+  list-style: disc;
+  padding-left: 20px;
+  line-height: 1.65;
+}
+.highlights li {
+  margin-bottom: 10px;
+}
+.highlights li::marker {
+  color: var(--blue);
+}
+#github-token:focus {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
 }
