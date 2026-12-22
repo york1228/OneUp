@@ -290,7 +290,7 @@ fn binary() -> &'static [u8] {
             &src,
             r#"fn main(){
             if std::env::args().nth(1).as_deref()==Some("--hold") {
-                std::thread::sleep(std::time::Duration::from_millis(1800));
+                std::thread::sleep(std::time::Duration::from_secs(20));
                 return;
             }
             assert_eq!(std::env::args().nth(1).as_deref(),Some("--version"));
@@ -384,18 +384,32 @@ fn variant_lock_is_mandatory_even_when_only_other_asset_remains() -> Result<()> 
 #[tokio::test]
 async fn portable_busy_process_aborts_without_replacement() -> Result<()> {
     use std::os::windows::process::CommandExt;
+    struct ChildGuard(std::process::Child);
+    impl ChildGuard {
+        fn stop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            self.stop();
+        }
+    }
     let f = Fixture::new(Portable)?;
     let helper = f.a.install_path.join("helper.exe");
     fs::write(&helper, binary())?;
-    let mut child = Command::new(helper)
-        .arg("--hold")
-        .creation_flags(0x08000000)
-        .spawn()?;
+    let mut child = ChildGuard(
+        Command::new(helper)
+            .arg("--hold")
+            .creation_flags(0x08000000)
+            .spawn()?,
+    );
+    let id = child.0.id();
     let result = f
         .run(vec![(PORTABLE, zip(&[("demo.exe", b"new")]))], &Never)
         .await;
-    let id = child.id();
-    assert!(child.wait()?.success());
+    child.stop();
     assert!(
         matches!(result.unwrap_err().downcast_ref(),Some(UpdateError::ProcessInUse{pids,..}) if pids.contains(&id))
     );

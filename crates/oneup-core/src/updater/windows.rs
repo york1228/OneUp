@@ -1,9 +1,9 @@
 use super::*;
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     io,
     os::windows::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
 };
@@ -53,11 +53,14 @@ pub(super) fn elevated(plan: &InstallerPlan) -> Result<u32> {
     }
 }
 
-fn running(root: &Path) -> Result<Vec<u32>> {
-    let root = fs::canonicalize(root)?
-        .to_string_lossy()
+fn normalized(path: &Path) -> String {
+    path.to_string_lossy()
         .trim_start_matches(r"\\?\")
-        .to_lowercase();
+        .to_lowercase()
+}
+
+fn running(root: &Path) -> Result<Vec<u32>> {
+    let root = normalized(&fs::canonicalize(root)?);
     let mut pids = vec![];
     let mut buf = vec![0u16; 32768];
     // All buffers are owned for the duration of the enumeration. Skip inaccessible
@@ -76,8 +79,9 @@ fn running(root: &Path) -> Result<Vec<u32>> {
                 if QueryFullProcessImageNameW(handle.as_raw_handle(), 0, buf.as_mut_ptr(), &mut len)
                     != 0
                 {
-                    let path = String::from_utf16_lossy(&buf[..len as usize]).to_lowercase();
-                    if Path::new(path.trim_start_matches(r"\\?\")).starts_with(&root) {
+                    let raw = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+                    let image = fs::canonicalize(&raw).unwrap_or(raw);
+                    if Path::new(&normalized(&image)).starts_with(&root) {
                         ensure!(pid != std::process::id(), "Refusing to stop OneUp");
                         pids.push(pid);
                     }
