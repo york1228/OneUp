@@ -1,0 +1,55 @@
+# Cargo and local builds
+target/
+*.pdb
+*.rs.bk
+
+# Frontend and Tauri
+node_modules/
+dist/
+.vite/
+.pnpm-store/
+src-tauri/gen/
+src-tauri/target/
+
+# Local state
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+.cache/
+tmp/
+*.tmp
+*.log
+.oneup-cache/
+webview/
+logs/
+OneUp.json
+/docs/verification/
+
+# Credentials and local configuration
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+secrets/
+*.local.json
+
+# Editors and OS
+.idea/
+.vscode/
+.vs/
+*.code-workspace
+*.user
+*.suo
+*.swp
+*.orig
+*.bak
+*.dmp
+.DS_Store
+Thumbs.db
+Desktop.ini

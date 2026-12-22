@@ -1,0 +1,10 @@
+{
+  "blocked_owners": [
+    "rust-lang", "tauri-apps", "microsoft", "zed-industries", "electron",
+    "chromium", "tokio-rs","serde-rs", "rustcrypto", "clap-rs", "whatwg",
+    "repos", "features", "topics", "orgs", "users", "settings", "marketplace"
+  ],
+  "exclude": ["Windows", "WindowsApps", "Program Files", "Program Files (x86)",
+    "System Volume Information", "$Recycle.Bin", "node_modules", "Recovery", "ProgramData", ".git", "target"],
+  "config_dirs": {"argus": "dev.argus.taskmanager"}
+}

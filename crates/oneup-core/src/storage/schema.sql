@@ -1,0 +1,18 @@
+CREATE TABLE IF NOT EXISTS managed_apps (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, repo_owner TEXT NOT NULL, repo_name TEXT NOT NULL,
+    install_mode TEXT NOT NULL, install_path TEXT NOT NULL, executable_path TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    asset_pattern TEXT, variant_rule TEXT, include_prerelease INTEGER NOT NULL,
+    skipped_version TEXT, preserve_patterns TEXT NOT NULL, last_known_version TEXT,
+    confidence TEXT, evidence_json TEXT, verified INTEGER NOT NULL DEFAULT 1, created_at INTEGER DEFAULT (unixepoch()), updated_at INTEGER DEFAULT (unixepoch())
+);
+CREATE TABLE IF NOT EXISTS ignored_apps (identifier TEXT PRIMARY KEY COLLATE NOCASE);
+CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS etag_cache (
+    repo_key TEXT PRIMARY KEY, etag TEXT NOT NULL, cached_release_json BLOB NOT NULL, updated_at INTEGER
+);
+CREATE TABLE IF NOT EXISTS update_history (
+    id INTEGER PRIMARY KEY, app_id TEXT NOT NULL, from_version TEXT, to_version TEXT NOT NULL,
+    asset_name TEXT, checksum_status TEXT, outcome TEXT NOT NULL, message TEXT,
+    started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS history_by_app ON update_history(app_id, id DESC);

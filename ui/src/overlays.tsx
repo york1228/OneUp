@@ -1,0 +1,484 @@
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import Markdown from "react-markdown";
+import gfm from "remark-gfm";
+import { confirm } from "@tauri-apps/plugin-dialog";
+import {
+  ArrowUp,
+  ExternalLink,
+  FolderOpen,
+  Pencil,
+  RefreshCw,
+  Trash2,
+  X,
+  File,
+  History,
+} from "lucide-react";
+import {
+  api,
+  fields,
+  type Binding,
+  type Row,
+  type Mode,
+  type Detail,
+  type Run,
+  type Progress,
+} from "./api";
+import { reason } from "./state";
+import { evidence, modes, stages, statuses } from "./zh";
+
+type Common = {
+  onClose: () => void;
+  disabled: boolean;
+  run: Run;
+  onSave: (binding: Binding) => void;
+};
+export function Overlay({
+  title,
+  drawer = false,
+  onClose,
+  children,
+}: {
+  title: string;
+  drawer?: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const prior = document.activeElement as HTMLElement;
+    const outside = document.querySelectorAll<HTMLElement>("aside,main");
+    outside.forEach((e) => (e.inert = true));
+    root.current?.focus();
+    return () => {
+      outside.forEach((e) => (e.inert = false));
+      prior?.focus();
+    };
+  }, []);
+  return (
+    <div
+      className={"overlay " + (drawer ? "slide" : "")}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div
+        ref={root}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        className={drawer ? "drawer" : "modal"}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") onClose();
+        }}
+      >
+        <div className="dialoghead">
+          <h2>{title}</h2>
+          <button className="ghost icon" onClick={onClose} aria-label="关闭">
+            <X />
+          </button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function Editor({
+  row,
+  initial,
+  onClose,
+  onSave,
+  run,
+  disabled,
+}: Common & { row?: Row; initial?: Partial<Binding> }) {
+  const [b, set] = useState<Binding>(() =>
+    row
+      ? fields(row)
+      : {
+          name: "",
+          repository: "",
+          path: "",
+          mode: "Portable",
+          asset_pattern: null,
+          include_prerelease: false,
+          skipped_tag: null,
+          ...initial,
+        },
+  );
+  const change = (patch: Partial<Binding>) =>
+    set((old) => ({ ...old, ...patch }));
+  const pick = (dir: boolean) =>
+    run("读取程序", async () => {
+      const path = await api.pick(dir);
+      if (!path) return;
+      const [exe, mode] = await api.detect(path);
+      change({
+        path: exe,
+        mode,
+        name:
+          b.name ||
+          exe
+            .split(/[\\/]/)
+            .pop()!
+            .replace(/\.exe$/i, ""),
+      });
+    });
+  return (
+    <Overlay title={row ? "修改关联仓库" : "手动添加软件"} onClose={onClose}>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave({
+            ...b,
+            repository: b.repository.trim(),
+            asset_pattern: b.asset_pattern?.trim() || null,
+            skipped_tag:
+              b.repository === row?.binding.repository ? b.skipped_tag : null,
+          });
+        }}
+      >
+        <label>
+          GitHub 仓库
+          <input
+            required
+            placeholder="owner/repo 或 https://github.com/owner/repo"
+            value={b.repository}
+            onChange={(e) => change({ repository: e.target.value })}
+          />
+        </label>
+        <label>
+          本地程序
+          <input
+            required
+            placeholder="选择 .exe 或安装目录"
+            value={b.path}
+            onChange={(e) => change({ path: e.target.value })}
+          />
+        </label>
+        <div className="actions">
+          <button type="button" disabled={disabled} onClick={() => pick(false)}>
+            <File />
+            选择 .exe
+          </button>
+          <button type="button" disabled={disabled} onClick={() => pick(true)}>
+            <FolderOpen />
+            选择安装目录
+          </button>
+        </div>
+        <div className="grid grid-cols-2 gap-4">
+          <label>
+            软件名称
+            <input
+              required
+              value={b.name}
+              onChange={(e) => change({ name: e.target.value })}
+            />
+          </label>
+          <label>
+            安装方式
+            <select
+              value={b.mode}
+              onChange={(e) => change({ mode: e.target.value as Mode })}
+            >
+              {Object.entries(modes).map(([m, label]) => (
+                <option key={m} value={m}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <label>
+          安装包文件名规则（可选）
+          <input
+            placeholder="例如 tool-*-windows-x64.zip"
+            value={b.asset_pattern ?? ""}
+            onChange={(e) => change({ asset_pattern: e.target.value })}
+          />
+        </label>
+        <p>
+          留空时自动匹配，填写后仅接受唯一匹配的安装包。请确认仓库来源和安装范围。
+        </p>
+        <div className="actions justify-end mt-6">
+          <button type="button" onClick={onClose}>
+            取消
+          </button>
+          <button disabled={disabled} className="primary">
+            {row ? "保存关联" : "添加软件"}
+          </button>
+        </div>
+      </form>
+    </Overlay>
+  );
+}
+
+export function Details({
+  row,
+  event,
+  onClose,
+  onCheck,
+  onSave,
+  onEdit,
+  onUpdate,
+  onRemove,
+  disabled,
+  run,
+}: Common & {
+  row: Row;
+  event?: Progress;
+  onCheck: () => void;
+  onEdit: () => void;
+  onUpdate: () => void;
+  onRemove: () => void;
+}) {
+  const { binding: b, report: r, notes } = row;
+  const [pattern, set] = useState(b.asset_pattern ?? "");
+  const [history, logs] = useState<Detail["history"]>([]);
+  const [failure, fail] = useState("");
+  useEffect(() => {
+    if (disabled) return;
+    let canceled = false;
+    api
+      .detail(b.id)
+      .then((d) => {
+        if (!canceled) logs(d.history);
+      })
+      .catch((e) => fail(String(e)));
+    return () => {
+      canceled = true;
+    };
+  }, [b.id, disabled]);
+  const open = (href: string) => run("打开链接", () => api.external(href));
+  const repo = "https://github.com/" + b.repository;
+  const patch = (x: Partial<Binding>) => onSave({ ...fields(row), ...x });
+  return (
+    <Overlay drawer title={b.name} onClose={onClose}>
+      <div className="drawerbody">
+        <div className="flex gap-2 items-center flex-wrap">
+          <button className="link" onClick={() => open(repo)}>
+            {b.repository}
+            <ExternalLink />
+          </button>
+          <em>{modes[b.mode]}</em>
+        </div>
+        <div className="actions my-5 flex-wrap">
+          {r.status === "UpdateAvailable" && (
+            <button className="primary" disabled={disabled} onClick={onUpdate}>
+              <ArrowUp />
+              立即更新
+            </button>
+          )}
+          <button disabled={disabled} onClick={onCheck}>
+            <RefreshCw />
+            检查更新
+          </button>
+          <button
+            disabled={disabled}
+            onClick={() => run("打开目录", () => api.explorer("install", b.id))}
+          >
+            <FolderOpen />
+            打开安装目录
+          </button>
+        </div>
+        {event && (
+          <p
+            className={
+              event.stage === "PlanChanged"
+                ? "amber"
+                : event.reason
+                  ? "danger"
+                  : "accent"
+            }
+          >
+            {stages[event.stage]} {event.reason && reason(event.reason)}
+          </p>
+        )}
+        {r.error && <p className="danger">{reason(r.error)}</p>}
+        <dl className="panel info">
+          <dt>本地版本</dt>
+          <dd>
+            <code>{r.local?.normalized ?? b.last_known_version ?? "未知"}</code>{" "}
+            {!r.local && b.last_known_version && <em>上次识别</em>}
+          </dd>
+          <dt>发布版本</dt>
+          <dd>
+            <code>{r.latest ?? "—"}</code> · {statuses[r.status]}
+          </dd>
+          <dt>安装目录</dt>
+          <dd>{b.install_path}</dd>
+          <dt>可执行文件</dt>
+          <dd>{b.executable}</dd>
+          <dt>匹配来源</dt>
+          <dd>
+            {[...new Set(row.sources.map(evidence))].join(" · ") || "手动关联"}
+          </dd>
+          <dt>自带更新</dt>
+          <dd>
+            {r.app.updater_hints.length
+              ? "发现软件自带的更新设置"
+              : "未发现更新设置"}
+          </dd>
+          <dt>匹配安装包</dt>
+          <dd>
+            <code>{r.matched_asset ?? "暂无匹配"}</code>
+          </dd>
+          <dt>文件名</dt>
+          <dd>
+            {b.asset_rule && !b.asset_pattern && (
+              <code>{JSON.stringify(b.asset_rule)}</code>
+            )}
+            <div className="flex gap-2">
+              <input
+                aria-label="文件名规则"
+                placeholder="自动匹配"
+                value={pattern}
+                onChange={(e) => set(e.target.value)}
+              />
+              <button
+                disabled={disabled || pattern === (b.asset_pattern ?? "")}
+                onClick={() => patch({ asset_pattern: pattern.trim() || null })}
+              >
+                保存
+              </button>
+            </div>
+          </dd>
+        </dl>
+        <div className="between">
+          <label className="switch">
+            <input
+              type="checkbox"
+              checked={b.include_prerelease}
+              disabled={disabled}
+              onChange={(e) => patch({ include_prerelease: e.target.checked })}
+            />
+            接收预发布版
+          </label>
+          <button
+            className="small"
+            disabled={disabled || (!r.latest && !b.skipped_tag)}
+            onClick={() =>
+              patch({ skipped_tag: b.skipped_tag ? null : r.latest })
+            }
+          >
+            {b.skipped_tag ? "取消跳过 " + b.skipped_tag : "跳过此版本"}
+          </button>
+        </div>
+        <section>
+          <div className="between">
+            <h3>更新说明</h3>
+          </div>
+          <div className="panel markdown">
+            {notes ? (
+              <Markdown
+                remarkPlugins={[gfm]}
+                skipHtml
+                components={{
+                  a: ({ href, children }) => (
+                    <a
+                      href={href}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        if (href) void open(new URL(href, repo + "/").href);
+                      }}
+                    >
+                      {children}
+                    </a>
+                  ),
+                  img: ({ alt }) => <span>{alt}</span>,
+                }}
+              >
+                {notes}
+              </Markdown>
+            ) : (
+              <p>
+                {r.latest ? "该版本没有发布说明" : "检查更新后可查看发布说明"}
+              </p>
+            )}
+          </div>
+        </section>
+        <section>
+          <h3>
+            <History />
+            最近更新
+          </h3>
+          {failure && <p>{failure}</p>}
+          {!history.length ? (
+            <p>暂无更新记录</p>
+          ) : (
+            history.map((h, i) => (
+              <div className="history" key={i}>
+                <div className="between">
+                  <code>
+                    {h.from_version ?? "未知"} → {h.to_version}
+                  </code>
+                  <em>
+                    {
+                      {
+                        PlanChanged: "更新目标已变化",
+                        Succeeded: "成功",
+                        Failed: "失败",
+                        RolledBack: "已恢复原版本",
+                      }[h.outcome]
+                    }
+                  </em>
+                </div>
+                <small>
+                  {new Date(h.finished_at * 1000).toLocaleString("zh-CN")}
+                </small>
+                <code>
+                  {h.asset_name} ·{" "}
+                  {h.checksum_status === "NotStarted"
+                    ? "尚未下载"
+                    : h.checksum_status === "NotProvided"
+                      ? "上游未提供校验值"
+                      : h.checksum_status.startsWith("Verified")
+                        ? "已通过校验"
+                        : h.checksum_status === "Mismatch"
+                          ? "校验未通过"
+                          : "未完成校验"}
+                </code>
+                {h.outcome !== "Succeeded" && <p>{reason(h.message)}</p>}
+                {h.message && h.outcome !== "PlanChanged" && (
+                  <details>
+                    <summary>技术详情</summary>
+                    <code>{h.message}</code>
+                  </details>
+                )}
+              </div>
+            ))
+          )}
+        </section>
+        <div className="between mt-7">
+          <button disabled={disabled} onClick={onEdit}>
+            <Pencil />
+            修改关联仓库
+          </button>
+          <button
+            className="danger ghost"
+            disabled={disabled}
+            onClick={async () => {
+              if (
+                await confirm(
+                  "OneUp 将停止跟踪「" +
+                    b.name +
+                    "」，不会卸载软件或删除任何本地文件。",
+                  {
+                    title: "从列表移除",
+                    kind: "warning",
+                    okLabel: "从列表移除",
+                    cancelLabel: "取消",
+                  },
+                )
+              )
+                onRemove();
+            }}
+          >
+            <Trash2 />
+            从列表移除
+          </button>
+        </div>
+      </div>
+    </Overlay>
+  );
+}

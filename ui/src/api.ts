@@ -1,0 +1,207 @@
+import { invoke } from "@tauri-apps/api/core";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { open, save, confirm } from "@tauri-apps/plugin-dialog";
+
+export type Mode =
+  "UserInstaller" | "SystemInstaller" | "Portable" | "SingleBinaryCli";
+export type Status =
+  | "Scanned"
+  | "UpdateAvailable"
+  | "Current"
+  | "Ahead"
+  | "Skipped"
+  | "NoRelease"
+  | "NoMatchingAsset"
+  | "UnknownVersion"
+  | "Error"
+  | "NeedsConfirmation";
+export type Report = {
+  app: {
+    name: string;
+    executable: string;
+    mode: Mode;
+    updater_hints: string[];
+  };
+  local: { normalized: string; source: string } | null;
+  repository: string | null;
+  latest: string | null;
+  matched_asset: string | null;
+  status: Status;
+  error: string | null;
+  evidence: { source: string; detail: string }[];
+};
+export type Binding = {
+  name: string;
+  repository: string;
+  path: string;
+  mode: Mode;
+  asset_pattern: string | null;
+  include_prerelease: boolean;
+  skipped_tag: string | null;
+};
+export type Row = {
+  binding: Omit<Binding, "path"> & {
+    id: string;
+    verified: boolean;
+    executable: string;
+    install_path: string;
+    last_known_version: string | null;
+    asset_rule: object | null;
+  };
+  report: Report;
+  notes: string | null;
+  sources: string[];
+  last_failure: ["Failed" | "RolledBack", string] | null;
+};
+export type Candidate = { report: Report };
+export type Detail = {
+  row: Row;
+  history: {
+    from_version: string | null;
+    to_version: string;
+    asset_name: string;
+    checksum_status: string;
+    outcome: "PlanChanged" | "Succeeded" | "RolledBack" | "Failed";
+    message: string;
+    finished_at: number;
+  }[];
+};
+export type Quota = { remaining: number | null; limit: number | null };
+export type CacheStatus = {
+  path: string;
+  is_custom: boolean;
+  auto_clean: boolean;
+  size_bytes: number;
+  file_count: number;
+};
+export type Settings = {
+  download_cache_dir: string | null;
+  auto_clean_downloads: boolean;
+  scan_roots: string[];
+  exclude_patterns: string[];
+  proxy: "System" | "Direct" | { Custom: string };
+};
+export type Bootstrap = {
+  apps: Row[];
+  settings: Settings;
+  ignored: string[];
+  token_saved: boolean;
+};
+type Response<T> = { items: T[]; quota: Quota };
+type Target = { id: string; tag: string; asset: string };
+export type Progress = {
+  id: string;
+  stage:
+    | "PlanChanged"
+    | "Queued"
+    | "Downloading"
+    | "VerifyingChecksum"
+    | "StoppingProcess"
+    | "BackingUp"
+    | "Installing"
+    | "VerifyingInstall"
+    | "CleaningUp"
+    | "Completed"
+    | "RolledBack"
+    | "Failed";
+  downloaded_bytes?: number;
+  total_bytes?: number | null;
+  reason?: string;
+  new_version?: string;
+  old_tag?: string;
+  old_asset?: string;
+  new_tag?: string;
+  new_asset?: string | null;
+  auto_clean?: boolean;
+  cleaned_bytes?: number;
+  warning?: string | null;
+};
+export const active = (e?: Progress) =>
+  !!e &&
+  !["PlanChanged", "Failed", "RolledBack", "Completed"].includes(e.stage);
+export function fields(row: Row): Binding {
+  const b = row.binding;
+  return {
+    name: b.name,
+    repository: b.repository,
+    path: b.executable,
+    mode: b.mode,
+    asset_pattern: b.asset_pattern,
+    include_prerelease: b.include_prerelease,
+    skipped_tag: b.skipped_tag,
+  };
+}
+const json = [{ name: "OneUp 配置", extensions: ["json"] }];
+export const api = {
+  boot: () => invoke<Bootstrap>("get_bootstrap_state"),
+  list: () => invoke<Row[]>("list_managed_apps"),
+  detail: (id: string) => invoke<Detail>("get_app_detail", { id }),
+  scan: () => invoke<Response<Candidate>>("scan_local_apps"),
+  verify: (ids: string[]) => invoke<void>("verify_apps", { ids }),
+  ignore: (path: string, restore = false) =>
+    invoke<void>(restore ? "unignore_app" : "ignore_app", { path }),
+  detect: (path: string) =>
+    invoke<[string, Mode]>("detect_installation", { path }),
+  bind: (binding: Binding, id?: string) =>
+    invoke<string>(id ? "update_app_config" : "add_manual_app", {
+      id,
+      binding,
+    }),
+  remove: (id: string) => invoke<boolean>("remove_managed_app", { id }),
+  check: (id?: string) =>
+    invoke<Response<Row>>("check_updates", { id: id ?? null }),
+  start: (targets: Target[]) =>
+    targets.length === 1
+      ? invoke<Progress[]>("start_update", { target: targets[0] })
+      : invoke<Progress[]>("start_batch_update", { targets }),
+  settings: (settings: Settings) => invoke<void>("save_settings", { settings }),
+  token: (token: string) => invoke<void>("save_github_token", { token }),
+  clear: () => invoke<void>("clear_github_token"),
+  test: () => invoke<Quota>("test_github_connection"),
+  cache: () => invoke<CacheStatus>("get_download_cache_status"),
+  saveCache: (dir: string | null, autoClean: boolean) =>
+    invoke<CacheStatus>("save_download_cache_settings", { dir, autoClean }),
+  cleanCache: () =>
+    invoke<{ cleaned_bytes: number; status: CacheStatus }>(
+      "clean_download_cache_now",
+    ),
+  openCache: () => invoke<void>("open_download_cache_dir"),
+  explorer: (location: "install" | "data" | "logs", id?: string) =>
+    invoke<void>("open_path_in_explorer", { location, id: id ?? null }),
+  pick: (directory: boolean) =>
+    open({
+      directory,
+      multiple: false,
+      filters: directory
+        ? undefined
+        : [{ name: "Windows 程序", extensions: ["exe"] }],
+    }),
+  export: async () => {
+    const path = await save({ defaultPath: "OneUp.json", filters: json });
+    if (path) await invoke("export_config_file", { path });
+    return !!path;
+  },
+  import: async () => {
+    const path = await open({ filters: json, multiple: false });
+    if (
+      !path ||
+      !(await confirm(
+        "导入将合并软件列表并替换设置，包括更新来源、安装和下载目录。请只导入可信文件。",
+        { title: "导入配置", kind: "warning" },
+      ))
+    )
+      return false;
+    await invoke("import_config_file", { path });
+    return true;
+  },
+  external: async (href: string) => {
+    const u = new URL(href);
+    if (u.protocol !== "https:" || u.username || u.password)
+      throw Error("仅支持安全的 HTTPS 链接");
+    await openUrl(u.href);
+  },
+};
+export type Run = (
+  label: string,
+  fn: () => Promise<string | void>,
+) => Promise<void>;
