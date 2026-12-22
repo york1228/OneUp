@@ -1,14 +1,29 @@
 # OneUp — One Updater Is All You Need
 
 [![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/york1228/OneUp?display_name=tag)](https://github.com/york1228/OneUp/releases/latest)
+[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4.svg)](https://github.com/york1228/OneUp/releases/latest)
 
 OneUp brings Windows apps distributed through GitHub Releases into one update list. Check an installed app, a portable ZIP and a command-line tool side by side. See the local version, upstream repository and proposed download before you approve an update.
 
 OneUp targets **Windows 10 and 11 x64**. The desktop interface is in Simplified Chinese. The CLI shares the same Rust engine and local database.
 
+## Download
+
+Get the latest Windows x64 per-user installer (`OneUp_*_x64-setup.exe`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/york1228/OneUp/releases/latest).
+
+Verify the downloaded installer in PowerShell before running it:
+
+```powershell
+Get-FileHash .\OneUp_*_x64-setup.exe -Algorithm SHA256
+Get-Content .\SHA256SUMS.txt
+```
+
+> Initial open-source builds are unsigned, so Windows SmartScreen may show a warning on first launch. Verify `SHA256SUMS.txt`, then choose **More info → Run anyway** if it matches.
+
 ## Get started
 
-1. Download the per-user `OneUp_*_x64-setup.exe` from [Releases](https://github.com/york1228/OneUp/releases) when available, or [build from source](#build-from-source).
+1. Download the per-user `OneUp_*_x64-setup.exe` from [Latest Release](https://github.com/york1228/OneUp/releases/latest), or [build from source](#build-from-source).
 2. In **我的软件**, select **扫描本机**. OneUp reads Windows uninstall records, checks app folders under `%USERPROFILE%\Apps` and looks for command-line tools in `%USERPROFILE%\.local\bin`. Add folders in **设置 → 扫描目录与忽略名单** or select **手动添加** for a single executable.
 3. Review entries marked **新发现 · 请核对**. Open the project link and compare it with the software publisher. Use **改绑** to fix a match or **忽略** to hide it. Unmatched programs are grouped below the list.
 4. Select **检查更新**, review the release and choose **更新** or **全部更新**. For each unconfirmed match, review the install path, repository and exact filename before proceeding. If the tag or file changes during the final check, OneUp refreshes the target and waits for another click.

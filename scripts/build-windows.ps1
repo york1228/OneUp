@@ -17,7 +17,8 @@ try {
     $flags += "--remap-path-prefix=$($PWD.Path)=/build/oneup"
     $flags += '-Clink-arg=/PDBALTPATH:%_PDB%'
     $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]31
-    pnpm.cmd --dir ui tauri build --bundles nsis
+    $pnpm = if (Get-Command pnpm.cmd -ErrorAction SilentlyContinue) { 'pnpm.cmd' } else { 'pnpm' }
+    & $pnpm --dir ui tauri build --bundles nsis
     if ($LASTEXITCODE -ne 0) {
         throw "Tauri build failed with exit code $LASTEXITCODE"
     }

@@ -1,0 +1,187 @@
+name: Release Windows
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v0.1.2; defaults to v<tauri.conf.json version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build & Publish Windows x64 Release
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify release tag and version
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          $tauri = Get-Content -Raw -Path "src-tauri/tauri.conf.json" | ConvertFrom-Json
+          $version = $tauri.version
+          if (-not $version) {
+            throw "Missing version in src-tauri/tauri.conf.json"
+          }
+          $expectedTag = "v$version"
+
+          if ($env:GITHUB_EVENT_NAME -eq "push") {
+            $tag = $env:GITHUB_REF_NAME
+            if ($tag -ne $expectedTag) {
+              throw "Tag '$tag' does not match src-tauri/tauri.conf.json version '$version' (expected '$expectedTag')."
+            }
+          } else {
+            $tag = if ([string]::IsNullOrWhiteSpace($env:INPUT_TAG)) { $expectedTag } else { $env:INPUT_TAG.Trim() }
+            if ($tag -ne $expectedTag) {
+              throw "Input tag '$tag' does not match src-tauri/tauri.conf.json version '$version' (expected '$expectedTag')."
+            }
+          }
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          Write-Host "Verified release tag: $tag (version $version)"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install frontend dependencies
+        run: pnpm --dir ui install --frozen-lockfile
+
+      - name: Frontend typecheck
+        run: pnpm --dir ui typecheck
+
+      - name: Frontend tests
+        run: pnpm --dir ui test
+
+      - name: Frontend build
+        run: pnpm --dir ui build
+
+      - name: Rust formatting check
+        run: cargo fmt --all -- --check
+
+      - name: Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Rust tests
+        run: cargo test --workspace
+
+      - name: Build Windows x64 NSIS installer
+        run: .\scripts\build-windows.ps1
+
+      - name: Stage installer and generate SHA256SUMS.txt
+        id: package
+        env:
+          RELEASE_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $nsisDir = "target/release/bundle/nsis"
+          $expectedName = "OneUp_${env:RELEASE_VERSION}_x64-setup.exe"
+          $installers = @(Get-ChildItem -Path $nsisDir -Filter "OneUp_*_x64-setup.exe" -File)
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly one OneUp_*_x64-setup.exe in $nsisDir, found $($installers.Count)."
+          }
+          $installer = $installers[0]
+          if ($installer.Name -ne $expectedName) {
+            throw "Installer name '$($installer.Name)' does not match expected '$expectedName'."
+          }
+
+          $stageDir = Join-Path $PWD "release-assets"
+          New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
+
+          $stagedInstaller = Join-Path $stageDir $installer.Name
+          Copy-Item -LiteralPath $installer.FullName -Destination $stagedInstaller -Force
+
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $stagedInstaller).Hash.ToLowerInvariant()
+          if ($hash -notmatch '^[0-9a-f]{64}$') {
+            throw "Unexpected SHA-256 hash format: $hash"
+          }
+
+          $sumsPath = Join-Path $stageDir "SHA256SUMS.txt"
+          $sumsContent = "$hash  $($installer.Name)`n"
+          [System.IO.File]::WriteAllText($sumsPath, $sumsContent, (New-Object System.Text.UTF8Encoding($false)))
+
+          Write-Host "Generated ${sumsPath}:"
+          Write-Host $sumsContent.TrimEnd()
+
+          "installer_path=$stagedInstaller" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "sums_path=$sumsPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.meta.outputs.tag }}
+          INSTALLER_PATH: ${{ steps.package.outputs.installer_path }}
+          SUMS_PATH: ${{ steps.package.outputs.sums_path }}
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $notesFile = "docs/releases/$env:RELEASE_TAG.md"
+          $hasNotes = Test-Path -LiteralPath $notesFile
+
+          gh release view $env:RELEASE_TAG *> $null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+
+          if ($releaseExists) {
+            Write-Host "Release $env:RELEASE_TAG already exists; updating assets and notes..."
+            gh release upload $env:RELEASE_TAG $env:INSTALLER_PATH $env:SUMS_PATH --clobber
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release upload failed with exit code $LASTEXITCODE"
+            }
+            if ($hasNotes) {
+              gh release edit $env:RELEASE_TAG --title "OneUp $env:RELEASE_TAG" --notes-file $notesFile
+              if ($LASTEXITCODE -ne 0) {
+                throw "gh release edit failed with exit code $LASTEXITCODE"
+              }
+            }
+          } else {
+            Write-Host "Creating GitHub Release $env:RELEASE_TAG..."
+            $ghArgs = @(
+              "release", "create", $env:RELEASE_TAG,
+              $env:INSTALLER_PATH, $env:SUMS_PATH,
+              "--title", "OneUp $env:RELEASE_TAG"
+            )
+            if ($env:GITHUB_EVENT_NAME -eq "workflow_dispatch") {
+              $ghArgs += @("--target", $env:GITHUB_SHA)
+            }
+            if ($hasNotes) {
+              $ghArgs += @("--notes-file", $notesFile)
+            } else {
+              $ghArgs += "--generate-notes"
+            }
+            & gh @ghArgs
+            if ($LASTEXITCODE -ne 0) {
+              throw "gh release create failed with exit code $LASTEXITCODE"
+            }
+          }
