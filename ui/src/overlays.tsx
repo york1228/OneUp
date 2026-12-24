@@ -23,7 +23,8 @@ import {
   type Run,
   type Progress,
 } from "./api";
-import { reason } from "./state";
+import { reason, ready, held } from "./state";
+import { packageLabel, needsPackage, waitText } from "./checks";
 import { evidence, modes, stages, statuses } from "./zh";
 import { RollbackButton, RollbackDialog } from "./rollback";
 
@@ -261,6 +262,14 @@ export function Details({
   event,
   onClose,
   onCheck,
+  onForce,
+  checkBlocked,
+  onPublic,
+  onVerify,
+  onIgnore,
+  reviewing,
+  wait,
+  paused,
   onSave,
   onEdit,
   onUpdate,
@@ -274,6 +283,14 @@ export function Details({
   icon: ReactNode;
   checking: boolean;
   onCheck: () => void;
+  onForce: () => void;
+  checkBlocked: boolean;
+  onPublic: () => void;
+  onVerify: () => void;
+  onIgnore: () => void;
+  reviewing: boolean;
+  wait: number;
+  paused: boolean;
   onEdit: () => void;
   onUpdate: () => void;
   onRollback: () => Promise<void>;
@@ -335,15 +352,45 @@ export function Details({
         </div>
         {checking && <p role="status">正在检查 {b.name}...</p>}
         <div className="actions my-5 flex-wrap">
-          {r.status === "UpdateAvailable" && (
-            <button className="primary" disabled={disabled} onClick={onUpdate}>
+          {!b.verified && (
+            <>
+              <button disabled={disabled} onClick={onVerify}>
+                确认来源
+              </button>
+              <button disabled={disabled} onClick={onIgnore}>
+                忽略
+              </button>
+            </>
+          )}
+          {b.verified && ready(row) && (
+            <button
+              className="primary"
+              disabled={disabled || paused}
+              onClick={onUpdate}
+            >
               <ArrowUp />
               立即更新
             </button>
           )}
-          <button disabled={disabled} onClick={onCheck}>
+          <button disabled={disabled || checkBlocked} onClick={onCheck}>
             <RefreshCw />
             检查更新
+          </button>
+          <button
+            disabled={disabled || (needsPackage(row) ? paused : checkBlocked)}
+            onClick={onForce}
+          >
+            {needsPackage(row)
+              ? reviewing
+                ? "正在核对安装包"
+                : r.error
+                  ? "重试核对"
+                  : "核对安装包"
+              : "强制刷新"}
+          </button>
+          <button className="link" onClick={() => open(repo + "/releases")}>
+            查看发布页
+            <ExternalLink />
           </button>
           <RollbackButton
             info={backup}
@@ -358,6 +405,24 @@ export function Details({
             打开安装目录
           </button>
         </div>
+        {row.web_access && row.web_access !== "ApiOnly" && (
+          <p>
+            <button className="link" disabled={disabled} onClick={onPublic}>
+              {row.web_access !== "Disabled"
+                ? "仅使用 API 检查"
+                : "恢复自动判断检查方式"}
+            </button>
+          </p>
+        )}
+        {row.version_only && (
+          <p>
+            已查到发布版本。
+            {needsPackage(row) &&
+              (paused
+                ? "安装包核对暂缓，" + waitText(wait)
+                : "OneUp 核对安装包后才能安装。")}
+          </p>
+        )}
         {event && (
           <p
             className={
@@ -378,9 +443,27 @@ export function Details({
             <code>{r.local?.normalized ?? b.last_known_version ?? "未知"}</code>{" "}
             {!r.local && b.last_known_version && <em>上次识别</em>}
           </dd>
-          <dt>发布版本</dt>
+          <dt>
+            {held(row) || (r.error && !needsPackage(row))
+              ? "上次发布版本"
+              : "发布版本"}
+          </dt>
           <dd>
-            <code>{r.latest ?? "—"}</code> · {statuses[r.status]}
+            <code>{r.latest ?? "—"}</code> ·{" "}
+            {held(row)
+              ? "尚未检查"
+              : row.version_only || r.status === "UpdateAvailable"
+                ? packageLabel(row, paused, reviewing)
+                : row.check_state === "Cached" && r.status === "Current"
+                  ? "上次检查时已是最新"
+                  : statuses[r.status]}
+          </dd>
+          <dt>上次成功检查</dt>
+          <dd>
+            {row.checked_at
+              ? new Date(row.checked_at * 1000).toLocaleString("zh-CN")
+              : "暂无记录"}
+            {row.check_state === "Cached" && "（缓存）"}
           </dd>
           <dt>安装目录</dt>
           <dd>{b.install_path}</dd>

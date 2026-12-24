@@ -3,7 +3,7 @@ use crate::{
     InstallMode,
     resolver::{self, Confidence, Report, Status},
     scanner::{self, ScanOptions},
-    source::{GitHubReleaseSource, Quota, Release},
+    source::{Check, GitHubReleaseSource, Quota, Release, WebAccess},
     storage::{AppPaths, History, ManagedApp, Outcome, SecretStore, Settings, StateStore},
     updater::{self, Engine, NativeLauncher, UpdateProgressEvent},
     version,
@@ -23,7 +23,22 @@ pub struct Desktop {
 }
 
 #[derive(Serialize)]
+pub enum CheckState {
+    Unchecked,
+    Cached,
+    Checked,
+    Failed,
+    Limited,
+    Deferred,
+}
+#[derive(Serialize)]
 pub struct Row {
+    pub web_access: WebAccess,
+    pub version_only: bool,
+    pub reviewed_manifest: Option<(String, Option<String>)>,
+    pub reviewed_digest: Option<String>,
+    pub checked_at: Option<i64>,
+    pub check_state: CheckState,
     pub binding: ManagedApp,
     pub report: Report,
     pub notes: Option<String>,
@@ -38,6 +53,7 @@ pub struct Details {
 }
 #[derive(Serialize)]
 pub struct Bootstrap {
+    pub quota: Quota,
     pub apps: Vec<Row>,
     pub settings: Settings,
     pub ignored: Vec<String>,
@@ -66,6 +82,9 @@ pub struct Progress {
 }
 #[derive(Deserialize)]
 pub struct Target {
+    pub reviewed_manifest: Option<(String, Option<String>)>,
+    pub reviewed_digest: Option<String>,
+    pub repository: String,
     pub id: String,
     pub tag: String,
     pub asset: String,
@@ -88,12 +107,39 @@ fn high(r: &Report) -> bool {
         && r.matched_asset.is_some()
         && r.error.is_none()
 }
-fn cache_key(a: &ManagedApp) -> String {
-    if a.include_prerelease {
-        format!("repos/{}/releases", a.repository)
-    } else {
-        a.repository.clone()
+fn apply_full(binding: &ManagedApp, report: &mut Report, release: Release) -> Option<String> {
+    let asset = updater::matched_asset(binding, &release);
+    let digest = release
+        .assets
+        .iter()
+        .find(|a| Some(&a.name) == asset.as_ref())
+        .and_then(|a| a.digest.clone());
+    if report.version_status(&release.tag_name) == Status::UpdateAvailable
+        && binding.skipped_tag.as_ref() != Some(&release.tag_name)
+    {
+        let mut current = binding.clone();
+        current.last_known_version = report.local.as_ref().map(|v| v.normalized.clone());
+        if !updater::plan(&current, &release)
+            .is_ok_and(|p| p.digest.is_some() || p.checksum_asset.is_some())
+        {
+            report.error = Some(
+                if asset.is_none() {
+                    "没有唯一匹配的安装包，请查看发布页或调整匹配规则"
+                } else {
+                    "SHA-256 校验信息缺失或无效，请手动核对发布页"
+                }
+                .into(),
+            );
+        }
     }
+    report.apply(binding.repository.clone(), release, asset);
+    if report.error.is_some() {
+        report.status = Status::UpdateAvailable;
+    }
+    if report.latest == binding.skipped_tag {
+        report.status = Status::Skipped;
+    }
+    digest
 }
 impl Desktop {
     pub fn new(paths: AppPaths, secrets: Arc<dyn SecretStore>) -> Result<Self> {
@@ -123,62 +169,142 @@ impl Desktop {
             .find(|a| a.id == id)
             .context("软件已移除，请刷新")
     }
-    fn cached(&self, a: &ManagedApp) -> Result<Option<serde_json::Value>> {
-        let Some((_, body)) = self.store.cached(&cache_key(a))? else {
-            return Ok(None);
-        };
-        let value: serde_json::Value = serde_json::from_slice(&body)?;
-        if a.include_prerelease {
-            return Ok(value
-                .as_array()
-                .and_then(|items| items.iter().find(|item| item["draft"] == false))
-                .cloned());
+    pub fn set_public_web(&self, repositories: Vec<String>, enabled: bool) -> Result<()> {
+        let client = self.github()?;
+        let apps = self.store.apps()?;
+        let mut keys = vec![];
+        for repo in repositories {
+            ensure!(
+                crate::source::valid_repo(&repo)
+                    && apps
+                        .iter()
+                        .any(|a| !a.include_prerelease && a.repository.eq_ignore_ascii_case(&repo)),
+                "绑定已变化，请重新确认仓库"
+            );
+            let cached = client.cached(&repo, false).map_err(anyhow::Error::msg)?;
+            ensure!(
+                client.web_access(false, &cached) != WebAccess::ApiOnly,
+                "当前授权方式不使用公开网页检查"
+            );
+            keys.push(client.key(&repo, false));
         }
-        Ok(Some(value))
+        self.store.allow_public_web(&keys, enabled)
     }
     async fn row(
         &self,
         mut binding: ManagedApp,
-        client: Option<&GitHubReleaseSource>,
+        client: &GitHubReleaseSource,
+        result: Option<Result<Check, String>>,
     ) -> Result<Row> {
         let mut app = binding.as_app();
         app.updater_hints = scanner::hints(&app, &Default::default());
-        let mut report = if let Some(client) = client {
-            resolver::inspect_managed(&binding, app, client).await
+        let local = version::detect(&app).await;
+        let mut report = Report {
+            app,
+            local,
+            repository: Some(binding.repository.clone()),
+            latest: None,
+            status: Status::Scanned,
+            confidence: Confidence::High,
+            matched_asset: None,
+            evidence: vec![],
+            error: None,
+        };
+        let repo = &binding.repository;
+        let pre = binding.include_prerelease;
+        let checked = result.is_some();
+        let cached = client.cached(repo, pre).map_err(anyhow::Error::msg)?;
+        let web_access = client.web_access(pre, &cached);
+        let mut candidate = match &result {
+            Some(Ok(c)) => c.candidate.clone(),
+            _ => cached.web_tag.clone(),
+        };
+        let page = if result.is_none() && web_access == WebAccess::Public {
+            candidate
+                .as_deref()
+                .and_then(|tag| client.cached_page(repo, tag))
         } else {
-            let local = version::detect(&app).await;
-            Report {
-                app,
-                local,
-                repository: Some(binding.repository.clone()),
-                latest: None,
-                status: Status::Scanned,
-                confidence: Confidence::High,
-                matched_asset: None,
-                evidence: vec![],
-                error: None,
+            None
+        };
+        if page.is_some() {
+            candidate = None;
+        }
+        let version_only = candidate.is_some();
+        let value = if version_only || page.is_some() {
+            None
+        } else {
+            cached.item(pre)
+        };
+        let previous = page.or_else(|| {
+            value
+                .clone()
+                .and_then(|v| serde_json::from_value::<Release>(v).ok())
+        });
+        let (release, mut check_state, problem) = match result {
+            Some(Ok(c)) => (
+                c.release,
+                if c.reused {
+                    CheckState::Cached
+                } else {
+                    CheckState::Checked
+                },
+                None,
+            ),
+            Some(Err(e)) => (previous, CheckState::Failed, Some(e)),
+            None => {
+                let state = if previous.is_some() || version_only {
+                    CheckState::Cached
+                } else {
+                    CheckState::Unchecked
+                };
+                (previous, state, cached.problem)
             }
         };
-        let cached = self.cached(&binding)?;
-        if client.is_none()
-            && let Some(value) = &cached
-        {
-            let release: Release = serde_json::from_value(value.clone())?;
-            let asset = updater::matched_asset(&binding, &release);
-            report.apply(binding.repository.clone(), release, asset);
+        let mut reviewed_digest = None;
+        let mut reviewed_manifest = None;
+        if let Some(tag) = candidate {
+            report.status = report.version_status(&tag);
+            report.latest = Some(tag);
             if report.latest == binding.skipped_tag {
                 report.status = Status::Skipped;
             }
+        } else if let Some(release) = release {
+            reviewed_manifest = updater::manifest(&binding, &release);
+            reviewed_digest = apply_full(&binding, &mut report, release);
+        } else if checked {
+            report.status = Status::NoRelease;
+        }
+        if let Some(error) = problem {
+            check_state = match error.as_str() {
+                crate::source::DEFERRED => CheckState::Deferred,
+                crate::source::PAUSED => CheckState::Limited,
+                _ => CheckState::Failed,
+            };
+            if matches!(check_state, CheckState::Failed) {
+                report.status = Status::Error;
+                report.error = Some(error);
+            } else {
+                report.status = Status::Scanned;
+                report.matched_asset = None;
+                reviewed_digest = None;
+            }
         }
         if !binding.executable.is_file() {
+            check_state = CheckState::Failed;
             report.status = Status::Error;
             report.error = Some("找不到本机程序，请检查安装路径".into());
         }
         if let Some(local) = &report.local {
             binding.last_known_version = Some(local.normalized.clone());
         }
-        let notes = cached.and_then(|v| v["body"].as_str().map(String::from));
+        let notes = value.and_then(|v| v["body"].as_str().map(String::from));
         Ok(Row {
+            web_access,
+            version_only,
+            reviewed_manifest,
+            reviewed_digest,
+            checked_at: cached.checked_at,
+            check_state,
             last_failure: self.store.latest_failure(&binding.id)?,
             sources: binding.evidence.iter().map(|(s, _)| s.clone()).collect(),
             binding,
@@ -187,14 +313,16 @@ impl Desktop {
         })
     }
     pub async fn list(&self) -> Result<Vec<Row>> {
+        let client = self.github()?;
         let mut rows = vec![];
         for a in self.store.apps()? {
-            rows.push(self.row(a, None).await?)
+            rows.push(self.row(a, &client, None).await?)
         }
         Ok(rows)
     }
     pub async fn bootstrap(&self) -> Result<Bootstrap> {
         Ok(Bootstrap {
+            quota: self.github()?.quota(),
             apps: self.list().await?,
             settings: self.store.settings()?,
             ignored: self.store.ignored()?,
@@ -202,7 +330,7 @@ impl Desktop {
         })
     }
     pub async fn detail(&self, id: &str) -> Result<Details> {
-        let row = self.row(self.get(id)?, None).await?;
+        let row = self.row(self.get(id)?, &self.github()?, None).await?;
         let history = self
             .store
             .history()?
@@ -217,16 +345,107 @@ impl Desktop {
             rollback,
         })
     }
-    pub async fn check(&self, id: Option<String>) -> Result<Response<Row>> {
+    pub async fn check(&self, id: Option<String>, force: bool) -> Result<Response<Row>> {
         updater::rollback::cleanup(&self.paths, &self.store, false)?;
         let client = self.github()?;
+        self.check_with(id, force, &client).await
+    }
+    pub(crate) async fn check_with(
+        &self,
+        id: Option<String>,
+        force: bool,
+        client: &GitHubReleaseSource,
+    ) -> Result<Response<Row>> {
+        self.check_targets(id, force, client, None).await
+    }
+
+    pub async fn review_packages(&self, ids: Vec<String>) -> Result<Response<Row>> {
+        self.check_targets(None, false, &self.github()?, Some(&ids))
+            .await
+    }
+
+    pub(crate) async fn check_targets(
+        &self,
+        id: Option<String>,
+        force: bool,
+        client: &GitHubReleaseSource,
+        review: Option<&[String]>,
+    ) -> Result<Response<Row>> {
         let mut items = vec![];
         let targets = match id {
             Some(id) => vec![self.get(&id)?],
             None => self.store.apps()?,
         };
+        // Different installations can share one repository and channel. Reuse
+        // errors as well as successes for this batch, including a forced check.
+        let mut checks = std::collections::HashMap::new();
+        let mut confirmations = std::collections::HashMap::new();
         for app in targets {
-            let row = self.row(app, Some(&client)).await?;
+            let mut row = if let Some(ids) = review {
+                if !ids.contains(&app.id) {
+                    continue;
+                }
+                // Resolve the candidate from our own scoped storage. No web refresh,
+                // installation or user-supplied asset names on this path.
+                self.row(app, client, None).await?
+            } else {
+                let key = client.key(&app.repository, app.include_prerelease);
+                let result = match checks.entry(key) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                        client
+                            .bound_version(&app.repository, app.include_prerelease, force)
+                            .await,
+                    ),
+                };
+                self.row(app, client, Some(result.clone())).await?
+            };
+            if row.version_only
+                && row.report.status == Status::UpdateAvailable
+                && matches!(row.check_state, CheckState::Checked | CheckState::Cached)
+                && let Some(tag) = row.report.latest.clone()
+                && (client.quota().retry_at.is_none()
+                    || (client.primary_only() && row.web_access == WebAccess::Public))
+            {
+                let repo = &row.binding.repository;
+                let confirmation = match confirmations.entry(client.key(repo, false)) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                        client
+                            .confirm_candidate(repo, &tag, force || review.is_some())
+                            .await,
+                    ),
+                };
+                match confirmation {
+                    Ok(check) => {
+                        if let Some(release) = check.release.clone() {
+                            row.reviewed_manifest = updater::manifest(&row.binding, &release);
+                            row.reviewed_digest =
+                                apply_full(&row.binding, &mut row.report, release);
+                            row.version_only = false;
+                            row.check_state = CheckState::Checked;
+                            let cached = client.cached(repo, false).map_err(anyhow::Error::msg)?;
+                            row.checked_at = cached.checked_at;
+                            row.notes = if cached.web_tag.is_some() {
+                                None
+                            } else {
+                                cached
+                                    .item(false)
+                                    .and_then(|v| v["body"].as_str().map(String::from))
+                            };
+                        }
+                    }
+                    Err(error)
+                        if !matches!(
+                            error.as_str(),
+                            crate::source::DEFERRED | crate::source::PAUSED
+                        ) =>
+                    {
+                        row.report.error = Some(format!("核对安装包失败。{error}"));
+                    }
+                    _ => {}
+                }
+            }
             if let Some(local) = &row.report.local {
                 self.store.set_version(&row.binding.id, &local.normalized)?;
             }
@@ -404,6 +623,25 @@ impl Desktop {
                 reason,
             });
         }
+        ensure!(
+            target.reviewed_manifest == updater::manifest(app, release),
+            "作者的校验文件发生变化，请重新检查更新"
+        );
+        ensure!(
+            target.reviewed_digest.is_some() || target.reviewed_manifest.is_some(),
+            "尚未核对安装包，请重新检查更新"
+        );
+        if let Some(previous) = &target.reviewed_digest {
+            let current = release
+                .assets
+                .iter()
+                .find(|a| a.name == target.asset)
+                .and_then(|a| a.digest.as_deref());
+            ensure!(
+                current.is_some_and(|s| s.eq_ignore_ascii_case(previous)),
+                "同一版本的安装包摘要发生变化，已停止安装，请手动核对发布页"
+            );
+        }
         // Engine owns the history row once a job starts. Hold its terminal event
         // for the common per-item return path, even if delivery via IPC fails.
         let terminal = Mutex::new(None);
@@ -439,6 +677,10 @@ impl Desktop {
         let result = async {
             let mut app = self.get(&target.id)?;
             ensure!(app.verified, "请先核对软件的 GitHub 仓库");
+            ensure!(
+                app.repository.eq_ignore_ascii_case(&target.repository),
+                "仓库已变更，请重新检查并确认来源"
+            );
             let local = version::detect(&app.as_app())
                 .await
                 .context("无法确认本地版本")?;
@@ -470,6 +712,14 @@ impl Desktop {
         let setup = self.github().and_then(|client| {
             Engine::new(&self.paths, &self.store, &NativeLauncher).map(|engine| (client, engine))
         });
+        self.update_targets(targets, setup, emit).await
+    }
+    pub(crate) async fn update_targets(
+        &self,
+        targets: Vec<Target>,
+        setup: Result<(GitHubReleaseSource, Engine<'_>)>,
+        emit: impl Fn(Progress) + Send + Sync,
+    ) -> Result<Vec<Progress>> {
         let mut results = Vec::with_capacity(targets.len());
         for target in targets {
             let wrap = |event| Progress {
@@ -478,9 +728,19 @@ impl Desktop {
             };
             let result = match &setup {
                 Ok((client, engine)) => {
+                    let plan = &target;
                     self.update_one(
                         &target,
-                        |repo, pre| async move { client.release(&repo, pre).await },
+                        |repo, pre| async move {
+                            client
+                                .install_release(
+                                    &repo,
+                                    pre,
+                                    &plan.tag,
+                                    plan.reviewed_digest.as_deref(),
+                                )
+                                .await
+                        },
                         engine,
                         &|e| emit(wrap(e)),
                     )
@@ -534,19 +794,20 @@ mod tests {
             include_prerelease: prerelease,
         };
         let id = d.save(None, binding(false)).await?;
-        d.store.cache("owner/repo","tag",br#"{"tag_name":"v2.0.0","body":"**Release**","assets":[{"name":"MockApp-Windows.zip"}]}"#)?;
+        d.store.record_check(&d.github()?.key("owner/repo",false),updater::now(),Some(("tag",br#"{"tag_name":"v2.0.0","body":"**Release**","assets":[{"name":"MockApp-Windows.zip"}]}"#)),None)?;
         let boot = d.bootstrap().await?;
         assert!(boot.token_saved);
         assert!(!serde_json::to_string(&boot)?.contains("test-secret-placeholder"));
         let row = &boot.apps[0];
         assert_eq!(row.report.status, Status::UpdateAvailable);
         assert_eq!(row.notes.as_deref(), Some("**Release**"));
+        assert!(row.report.error.as_deref().unwrap().contains("SHA-256"));
         let mut edited = binding(false);
         edited.skipped_tag = Some("v2.0.0".into());
         d.save(Some(id.clone()), edited).await?;
         assert_eq!(d.detail(&id).await?.row.report.status, Status::Skipped);
         d.save(Some(id.clone()), binding(true)).await?;
-        d.store.cache("repos/owner/repo/releases","pre",br#"[{"draft":true},{"draft":false,"tag_name":"v2.1.0-rc.1","body":"Preview","assets":[]}]"#)?;
+        d.store.record_check(&d.github()?.key("owner/repo",true),updater::now(),Some(("pre",br#"[{"draft":true},{"draft":false,"tag_name":"v2.1.0-rc.1","body":"Preview","assets":[]}]"#)),None)?;
         assert_eq!(d.detail(&id).await?.row.notes.as_deref(), Some("Preview"));
         assert!(d.store.remove(&id)?);
         assert!(path.is_file());
@@ -570,7 +831,7 @@ mod tests {
                 InstallMode::SingleBinaryCli,
                 "org/test".into(),
             )?;
-            let mut r = d.row(app, None).await?.report;
+            let mut r = d.row(app, &d.github()?, None).await?.report;
             if name == "Renamed" {
                 r.repository = Some("YORK1228/oneup".into());
             }
@@ -622,11 +883,14 @@ mod tests {
             "test/Argus".into(),
         )?;
         d.store.save(&app)?;
-        let raw = br#"{"tag_name":"v0.9.2","assets":[{"name":"Argus_0.9.2_x64-setup.exe"}]}"#;
+        let raw = br#"{"tag_name":"v0.9.2","assets":[{"name":"Argus_0.9.2_x64-setup.exe","digest":"sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}]}"#;
         let fetch = |_: String, _: bool| async {
             Ok(Some(serde_json::from_slice::<Release>(raw).unwrap()))
         };
         let mut t = Target {
+            reviewed_manifest: None,
+            reviewed_digest: None,
+            repository: app.repository.clone(),
             id: app.id.clone(),
             tag: "v0.9.1".into(),
             asset: "Argus_0.9.1_x64-setup.exe".into(),
@@ -657,7 +921,12 @@ mod tests {
         assert_eq!(history[0].checksum_status, "NotStarted");
         assert!(history[0].message.contains(&t.asset) && history[0].message.contains("0.9.2_x64"));
         assert_eq!(fs::read_dir(&d.paths.tmp)?.count(), 0);
-        d.store.cache(&app.repository, "v2", raw)?;
+        d.store.record_check(
+            &d.github()?.key(&app.repository, false),
+            updater::now(),
+            Some(("v2", raw)),
+            None,
+        )?;
         let row = d.list().await?.pop().unwrap();
         assert!(row.last_failure.is_none());
         t.tag = row.report.latest.unwrap();
@@ -667,6 +936,15 @@ mod tests {
             UpdateProgressEvent::PlanChanged { .. }
         ));
         t.asset = row.report.matched_asset.unwrap();
+        t.reviewed_digest = Some(format!("sha256:{}", "0".repeat(64)));
+        let changed = d
+            .run_target(&t, &serde_json::from_slice(raw)?, &app, &engine, &|_| {
+                panic!("digest changed")
+            })
+            .await
+            .unwrap_err();
+        assert!(changed.to_string().contains("摘要发生变化"));
+        t.reviewed_digest = row.reviewed_digest;
         let worker = std::thread::spawn(move || {
             let (mut socket, _) = server.accept().unwrap();
             let mut request = [0; 1024];
@@ -710,6 +988,9 @@ mod tests {
         app.verified = false;
         d.store.save(&app)?;
         let targets = vec![Target {
+            reviewed_manifest: None,
+            reviewed_digest: None,
+            repository: app.repository.clone(),
             id: app.id.clone(),
             tag: "v2.0.0".into(),
             asset: "sample.zip".into(),

@@ -2663,7 +2663,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "oneup-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -2677,7 +2677,7 @@ dependencies = [
 
 [[package]]
 name = "oneup-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2687,6 +2687,7 @@ dependencies = [
  "futures",
  "glob",
  "image",
+ "quick-xml",
  "regex",
  "reqwest 0.12.28",
  "rusqlite",
@@ -2698,6 +2699,7 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "uuid",
  "windows",
@@ -2708,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "oneup-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "oneup-core",

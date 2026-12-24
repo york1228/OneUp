@@ -40,6 +40,13 @@ export type Binding = {
   skipped_tag: string | null;
 };
 export type Row = {
+  web_access: "ApiOnly" | "Unconfirmed" | "Disabled" | "Public";
+  version_only: boolean;
+  reviewed_digest: string | null;
+  reviewed_manifest: [string, string | null] | null;
+  checked_at: number | null;
+  check_state:
+    "Unchecked" | "Checked" | "Cached" | "Failed" | "Limited" | "Deferred";
   binding: Omit<Binding, "path"> & {
     id: string;
     verified: boolean;
@@ -77,7 +84,14 @@ export type RollbackResult =
   | { status: "ConfirmUninstall"; installer: string; confirmation: string }
   | { status: "Interrupted"; installer: string; reason: string };
 export type RollbackUsage = { app_count: number; size_bytes: number };
-export type Quota = { remaining: number | null; limit: number | null };
+export type Quota = {
+  remaining: number | null;
+  limit: number | null;
+  reset?: number | null;
+  retry_at?: number | null;
+  secondary?: boolean;
+  web_retry_at?: number | null;
+};
 export type CacheStatus = {
   path: string;
   is_custom: boolean;
@@ -95,13 +109,21 @@ export type Settings = {
   proxy: "System" | "Direct" | { Custom: string };
 };
 export type Bootstrap = {
+  quota?: Quota;
   apps: Row[];
   settings: Settings;
   ignored: string[];
   token_saved: boolean;
 };
 type Response<T> = { items: T[]; quota: Quota };
-type Target = { id: string; tag: string; asset: string };
+type Target = {
+  id: string;
+  repository: string;
+  tag: string;
+  asset: string;
+  reviewed_digest: string | null;
+  reviewed_manifest: [string, string | null] | null;
+};
 export type Progress = {
   id: string;
   stage:
@@ -159,9 +181,10 @@ export const api = {
   windowTheme: async (theme: "light" | "dark", system: boolean) => {
     if (!isTauri()) return;
     // Native decoration is best-effort, even if a window is closing.
-    return invoke<"light" | "dark">("set_window_theme", { theme, system }).catch(
-      () => undefined,
-    );
+    return invoke<"light" | "dark">("set_window_theme", {
+      theme,
+      system,
+    }).catch(() => undefined);
   },
   icon: (id: string) => invoke<string | null>("get_app_icon", { id }),
   checkSelf: () => invoke<SelfUpdate>("check_self_update"),
@@ -175,6 +198,9 @@ export const api = {
   rollbackUsage: () => invoke<RollbackUsage>("rollback_usage"),
   clearRollbacks: () => invoke<void>("clear_rollback_backups"),
   scan: () => invoke<Response<Candidate>>("scan_local_apps"),
+  review: (ids: string[]) => invoke<Response<Row>>("review_packages", { ids }),
+  publicWeb: (repositories: string[], enabled: boolean) =>
+    invoke<void>("set_public_web", { repositories, enabled }),
   verify: (ids: string[]) => invoke<void>("verify_apps", { ids }),
   ignore: (path: string, restore = false) =>
     invoke<void>(restore ? "unignore_app" : "ignore_app", { path }),
@@ -186,10 +212,14 @@ export const api = {
       binding,
     }),
   remove: (id: string) => invoke<boolean>("remove_managed_app", { id }),
-  check: (id?: string) =>
+  check: (id?: string, force = false) =>
     id === undefined
-      ? invoke<Response<Row>>("check_updates")
-      : invoke<Response<Row>>("check_app_update", { id }),
+      ? invoke<Response<Row>>("check_updates", force ? { force } : {})
+      : invoke<Response<Row>>(
+          "check_app_update",
+          force ? { id, force } : { id },
+        ),
+  quota: () => invoke<Quota>("github_quota"),
   start: (targets: Target[]) =>
     targets.length === 1
       ? invoke<Progress[]>("start_update", { target: targets[0] })

@@ -145,7 +145,6 @@ button.ghost,
 button.link,
 .theme button,
 nav button,
-button.quota,
 .tabs button,
 .search button,
 .identity,
@@ -342,33 +341,17 @@ footer {
   box-shadow: 0 1px 3px #0d1e4112;
   color: var(--blue);
 }
-button.quota {
-  margin: 22px 0 12px;
-  font-size: 12px;
-  justify-content: start;
-  width: 100%;
-  padding: 0 5px;
-  min-height: 25px;
-}
-.quota i,
 .status i {
   width: 6px;
   height: 6px;
   background: currentColor;
   border-radius: 50%;
 }
-.quota i {
-  margin-left: auto;
-  color: var(--hint);
-}
-.quota i.good,
 .saved {
   color: var(--green);
 }
-.quota i.low {
-  color: var(--red);
-}
 .version {
+  margin-top: 18px;
   font-size: 12px;
   color: var(--hint);
   padding: 12px 5px 0;
@@ -413,6 +396,38 @@ header p {
 }
 .tools {
   margin-bottom: 17px;
+}
+.check-notice {
+  margin: -6px 0 18px;
+  padding: 13px 16px;
+  background: var(--tint);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.check-notice p {
+  margin: 4px 0;
+  color: var(--muted);
+}
+.check-notice summary {
+  color: var(--blue);
+  cursor: pointer;
+  width: fit-content;
+}
+.check-notice details .between {
+  border-top: 1px solid var(--border);
+  margin-top: 6px;
+  flex-wrap: wrap;
+}
+.check-notice .link {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+header .actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 .tabs {
   flex-wrap: wrap;
@@ -522,10 +537,9 @@ header p {
 }
 .gridrow {
   display: grid;
-  grid-template-columns: 16px minmax(150px, 1.2fr) minmax(124px, 1fr) minmax(
-      104px,
-      0.8fr
-    ) 158px;
+  grid-template-columns:
+    16px minmax(150px, 1.2fr) minmax(124px, 1fr) minmax(104px, 0.8fr)
+    158px;
   align-items: center;
   gap: 12px;
   padding: 0 20px;
@@ -1273,8 +1287,8 @@ section + section {
     gap: 12px;
     padding-block: 12px;
   }
-  button.quota {
-    margin-block: 8px 4px;
+  .version {
+    margin-top: 8px;
   }
 }
 .install-options {
@@ -1320,4 +1334,20 @@ section + section {
 }
 img.tile {
   object-fit: scale-down;
+}
+.package-summary {
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 12px;
+  font-size: 13px;
+}
+.gridrow .actions .small {
+  padding-inline: 6px;
+}
+.gridrow .actions {
+  gap: 4px;
+}
+.gridrow .status {
+  white-space: normal;
+  line-height: 1.4;
 }

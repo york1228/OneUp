@@ -71,7 +71,7 @@ pub enum ChecksumStatus {
 }
 #[derive(Debug, thiserror::Error)]
 pub enum UpdateError {
-    #[error("ChecksumMismatch: expected {expected}, actual {actual}")]
+    #[error("ChecksumMismatch: expected {expected}, actual {actual}，请手动核对发布页")]
     ChecksumMismatch { expected: String, actual: String },
     #[error("ProcessInUse: close {app} (PIDs {pids:?}) and retry")]
     ProcessInUse { app: String, pids: Vec<u32> },
@@ -88,7 +88,9 @@ pub struct UpdatePlan {
     pub from_version: Option<String>,
     pub to_version: String,
     pub elevated: bool,
+    pub checksum_digest: Option<String>,
     pub checksum_asset: Option<String>,
+    pub digest: Option<String>,
 }
 pub fn matched_asset(a: &ManagedApp, r: &Release) -> Option<String> {
     if a.asset_pattern.is_none() && a.asset_rule.is_none() {
@@ -110,6 +112,11 @@ pub fn matched_asset(a: &ManagedApp, r: &Release) -> Option<String> {
     });
     let first = hits.next()?;
     hits.next().is_none().then(|| first.name.clone())
+}
+pub(crate) fn manifest(a: &ManagedApp, r: &Release) -> Option<(String, Option<String>)> {
+    let name = download::discover(r, &matched_asset(a, r)?).ok()??;
+    let asset = r.assets.iter().find(|item| item.name == name)?;
+    Some((name, asset.digest.clone()))
 }
 pub fn plan(a: &ManagedApp, r: &Release) -> Result<UpdatePlan> {
     a.validate()?;
@@ -133,7 +140,8 @@ pub fn plan(a: &ManagedApp, r: &Release) -> Result<UpdatePlan> {
         },
         "Unsupported package type"
     );
-    let checksum_asset = download::discover(r, &asset);
+    let checksum_asset = download::discover(r, &asset)?;
+    let digest = download::digest(r, &asset)?;
     Ok(UpdatePlan {
         app_id: a.id.clone(),
         mode: a.mode,
@@ -142,7 +150,13 @@ pub fn plan(a: &ManagedApp, r: &Release) -> Result<UpdatePlan> {
         from_version: a.last_known_version.clone(),
         to_version: r.tag_name.clone(),
         elevated: a.mode == InstallMode::SystemInstaller,
+        checksum_digest: checksum_asset
+            .as_deref()
+            .map(|n| download::digest(r, n))
+            .transpose()?
+            .flatten(),
         checksum_asset,
+        digest,
     })
 }
 
@@ -174,6 +188,28 @@ impl<'a> Engine<'a> {
         let client = with_proxy(reqwest::Client::builder(), &store.settings()?.proxy)
             .map_err(anyhow::Error::msg)?
             .https_only(true)
+            .referer(false)
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                let url = attempt.url();
+                if attempt.previous().len() <= 3
+                    && url.scheme() == "https"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.port().is_none()
+                    && matches!(
+                        url.host_str(),
+                        Some(
+                            "release-assets.githubusercontent.com"
+                                | "objects.githubusercontent.com"
+                                | "github-releases.githubusercontent.com"
+                        )
+                    )
+                {
+                    attempt.follow()
+                } else {
+                    attempt.error("安装包跳转来源异常，请手动核对发布页")
+                }
+            }))
             .timeout(Duration::from_secs(600))
             .user_agent("OneUp")
             .build()?;
@@ -235,7 +271,7 @@ impl<'a> Engine<'a> {
             let (package, status) = self.download(a, &p, &job, emit).await?;
             h.checksum_status = match &status {
                 ChecksumStatus::Verified(hash) => format!("Verified({hash})"),
-                ChecksumStatus::NotProvided => "NotProvided".into(),
+                ChecksumStatus::NotProvided => anyhow::bail!("无法验证安装包，请手动核对发布页"),
             };
             if !settings.auto_clean_downloads {
                 cache::retain(&root, &package, &a.name, &p.to_version, &p.asset)

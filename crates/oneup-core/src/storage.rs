@@ -1,3 +1,4 @@
+mod github;
 mod rollback;
 mod secrets;
 pub(crate) use rollback::*;
@@ -242,7 +243,10 @@ pub struct History {
 }
 
 #[derive(Clone)]
-pub struct StateStore(Arc<Mutex<Connection>>);
+pub struct StateStore(
+    Arc<Mutex<Connection>>,
+    pub(crate) Arc<crate::source::Requests>,
+);
 fn json(value: impl Serialize) -> Result<String> {
     Ok(serde_json::to_string(&value)?)
 }
@@ -301,7 +305,7 @@ impl StateStore {
             )?;
         }
         tx.commit()?;
-        Ok(Self(Arc::new(Mutex::new(c))))
+        Ok(Self(Arc::new(Mutex::new(c)), Arc::default()))
     }
     fn db(&self) -> std::sync::MutexGuard<'_, Connection> {
         self.0.lock().expect("state lock")
@@ -318,11 +322,7 @@ impl StateStore {
         tx.commit()?;
         Ok(())
     }
-    pub(crate) fn invalidate_cache(&self, key: &str) -> Result<()> {
-        self.db()
-            .execute("DELETE FROM etag_cache WHERE repo_key=?", [key])?;
-        Ok(())
-    }
+
     pub fn set_version(&self, id: &str, version: &str) -> Result<()> {
         self.db().execute(
             "UPDATE managed_apps SET last_known_version=?, updated_at=unixepoch() WHERE id=?",
@@ -455,23 +455,7 @@ impl StateStore {
         tx.commit()?;
         Ok(())
     }
-    pub(crate) fn cached(&self, key: &str) -> Result<Option<(String, Vec<u8>)>> {
-        Ok(self
-            .db()
-            .query_row(
-                "SELECT etag,cached_release_json FROM etag_cache WHERE repo_key=?",
-                [key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?)
-    }
-    pub(crate) fn cache(&self, key: &str, etag: &str, bytes: &[u8]) -> Result<()> {
-        self.db().execute(
-            "REPLACE INTO etag_cache VALUES(?,?,?,unixepoch())",
-            params![key, etag, bytes],
-        )?;
-        Ok(())
-    }
+
     pub fn record(&self, h: &History) -> Result<()> {
         let mut c = self.db();
         let tx = c.transaction()?;

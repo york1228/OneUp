@@ -109,6 +109,7 @@ mod tests {
             assets: names
                 .iter()
                 .map(|n| Asset {
+                    digest: None,
                     name: n.to_string(),
                 })
                 .collect(),

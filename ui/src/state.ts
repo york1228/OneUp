@@ -1,9 +1,14 @@
 import type { Row, Progress } from "./api";
 
-export const ready = (row: Row) =>
+export const discovered = (row: Row) =>
   row.report.status === "UpdateAvailable" &&
-  !!row.report.matched_asset &&
-  !!row.report.latest;
+  !!row.report.latest &&
+  !["Deferred", "Limited", "Unchecked", "Failed"].includes(row.check_state);
+export const ready = (row: Row) =>
+  !row.version_only &&
+  !row.report.error &&
+  discovered(row) &&
+  !!row.report.matched_asset;
 
 export function lastEvent(row: Row, live?: Progress): Progress | undefined {
   if (live) return live;
@@ -17,26 +22,28 @@ export const failed = (e?: Progress) =>
 export function abnormal(row: Row, event?: Progress) {
   return (
     failed(lastEvent(row, event)) ||
-    !!row.report.error ||
-    [
-      "Error",
-      "NoRelease",
-      "NoMatchingAsset",
-      "UnknownVersion",
-      "NeedsConfirmation",
-    ].includes(row.report.status)
+    (!["Deferred", "Limited", "Unchecked"].includes(row.check_state) &&
+      (!!row.report.error ||
+        [
+          "Error",
+          "NoRelease",
+          "NoMatchingAsset",
+          "UnknownVersion",
+          "NeedsConfirmation",
+        ].includes(row.report.status)))
   );
 }
 // Verification is independent of update availability. One row may need both.
 export function matches(row: Row, event: Progress | undefined, tab: number) {
   switch (tab) {
     case 1:
-      return ready(row);
+      return discovered(row);
     case 2:
       return !row.binding.verified;
     case 3:
       return (
         !abnormal(row, event) &&
+        !row.version_only &&
         ["Current", "Ahead"].includes(row.report.status)
       );
     case 4:
@@ -52,6 +59,9 @@ export function size(bytes: number) {
   return (bytes / 1000000).toFixed(1) + " MB";
 }
 export function reason(text: string) {
+  if (/ChecksumMismatch/i.test(text))
+    return "安装包与 SHA-256 摘要不一致，已停止安装，请手动核对发布页";
+  if (text.includes("手动核对发布页")) return text;
   if (/ChecksumMismatch|Checksum file|SHA-256/i.test(text))
     return "安装包校验失败，请重新下载或核对发布说明";
   if (/ProcessInUse/.test(text)) return "软件仍在运行，请关闭后重试";
@@ -128,4 +138,52 @@ export function selection(rows: Row[], ids: string[], updates: Row[]) {
     targets: picked.length ? picked.filter(ready) : updates,
     unverified: picked.filter((r) => !r.binding.verified),
   };
+}
+export const held = (r: Row) =>
+  r.check_state === "Limited" || r.check_state === "Deferred";
+export function totals(rows: Row[]) {
+  let checked = 0,
+    cached = 0,
+    failed = 0,
+    pending = 0,
+    found = 0,
+    updates = 0;
+  for (const r of rows) {
+    if (held(r) || r.check_state === "Unchecked") {
+      pending++;
+      continue;
+    }
+    if (discovered(r)) found++;
+    if (r.report.error || r.check_state === "Failed") {
+      failed++;
+      continue;
+    }
+    if (r.check_state === "Cached") cached++;
+    else checked++;
+    if (ready(r)) updates++;
+  }
+  return { checked, cached, failed, pending, found, updates };
+}
+export function checkSummary(rows: Row[], paused = false, available?: number) {
+  const { checked, cached, failed, pending, found } = totals(rows);
+  const updates = paused
+    ? 0
+    : rows.filter((r) => ready(r) && r.binding?.verified).length;
+  return [
+    checked && "已检查 " + checked + " 款",
+    cached && "沿用 " + cached + " 款的记录",
+    found
+      ? "发现 " +
+        found +
+        " 款新版，其中 " +
+        (available ?? updates) +
+        " 款可安装"
+      : failed || pending
+        ? "更新情况尚未确认"
+        : "",
+    failed && failed + " 款检查失败",
+    pending && pending + " 款未检查",
+  ]
+    .filter(Boolean)
+    .join("，");
 }

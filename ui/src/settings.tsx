@@ -34,6 +34,7 @@ type Props = {
   data: Bootstrap;
   disabled: boolean;
   rate: (q: Quota) => void;
+  quota: Quota;
   run: Run;
   refresh: () => Promise<void>;
   onImport: () => void;
@@ -198,6 +199,7 @@ export function SettingsPage({
   data,
   disabled,
   rate,
+  quota,
   run,
   refresh,
   onImport,
@@ -314,11 +316,24 @@ export function SettingsPage({
           网络与 GitHub 令牌
         </h3>
         <div className="between">
-          <span>GitHub 个人访问令牌</span>
+          <span>GitHub 个人访问令牌（可选）</span>
           {data.token_saved && (
             <small className="saved">已安全保存于 Windows 凭据管理器</small>
           )}
         </div>
+        <p className="my-3">
+          公开仓库无需登录。
+          {quota.remaining == null
+            ? "检查时会自动记录可用额度。"
+            : "最近一次 API 请求后剩余 " +
+              quota.remaining +
+              (quota.limit ? " / " + quota.limit : "") +
+              " 次。"}
+          {quota.retry_at &&
+            quota.retry_at > Date.now() / 1000 &&
+            " 可重试时间 " +
+              new Date(quota.retry_at * 1000).toLocaleString("zh-CN")}
+        </p>
         <form
           className="actions"
           onSubmit={(e) => {
@@ -337,9 +352,7 @@ export function SettingsPage({
             autoComplete="new-password"
             aria-label="GitHub 令牌"
             placeholder={
-              data.token_saved
-                ? "输入新令牌以替换"
-                : "可选，配置后可提高 请求次数上限"
+              data.token_saved ? "输入新令牌以替换" : "需要更高额度时可添加令牌"
             }
             value={token}
             onChange={(e) => secret(e.target.value)}

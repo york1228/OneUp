@@ -10,6 +10,16 @@ CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, value TEXT NOT 
 CREATE TABLE IF NOT EXISTS etag_cache (
     repo_key TEXT PRIMARY KEY, etag TEXT NOT NULL, cached_release_json BLOB NOT NULL, updated_at INTEGER
 );
+CREATE TABLE IF NOT EXISTS github_checks (
+    repo_key TEXT PRIMARY KEY, checked_at INTEGER, problem TEXT
+);
+CREATE TABLE IF NOT EXISTS github_public_web (
+    repo_key TEXT PRIMARY KEY, enabled INTEGER NOT NULL, tag TEXT
+);
+CREATE TABLE IF NOT EXISTS github_limits (
+    scope TEXT PRIMARY KEY, remaining INTEGER, total INTEGER, reset INTEGER,
+    retry_at INTEGER, secondary INTEGER NOT NULL, strikes INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS update_history (
     id INTEGER PRIMARY KEY, app_id TEXT NOT NULL, from_version TEXT, to_version TEXT NOT NULL,
     asset_name TEXT, checksum_status TEXT, outcome TEXT NOT NULL, message TEXT,
@@ -24,3 +34,4 @@ CREATE TABLE IF NOT EXISTS rollback_records (
     manifest_json TEXT NOT NULL,
     prepared_json TEXT
 );
+CREATE TABLE IF NOT EXISTS github_public_evidence (repo_key TEXT PRIMARY KEY);

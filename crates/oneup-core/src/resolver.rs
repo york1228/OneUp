@@ -58,8 +58,9 @@ pub async fn inspect_managed(
     };
     report.note("Managed", binding.repository.clone());
     match source
-        .release(&binding.repository, binding.include_prerelease)
+        .check_release(&binding.repository, binding.include_prerelease, false)
         .await
+        .map(|c| c.release)
     {
         Ok(Some(release)) => {
             let asset = crate::updater::matched_asset(binding, &release);
@@ -104,19 +105,23 @@ impl Report {
         self.latest = Some(release.tag_name.clone());
         self.status = if asset.is_none() {
             Status::NoMatchingAsset
-        } else if let (Some(a), Some(b)) = (
+        } else {
+            self.version_status(&release.tag_name)
+        };
+        self.matched_asset = asset;
+    }
+    pub(crate) fn version_status(&self, tag: &str) -> Status {
+        match (
             self.local.as_ref().and_then(|v| normalize(&v.raw)),
-            normalize(&release.tag_name),
+            normalize(tag),
         ) {
-            match a.cmp(&b) {
+            (Some(a), Some(b)) => match a.cmp(&b) {
                 std::cmp::Ordering::Equal => Status::Current,
                 std::cmp::Ordering::Less => Status::UpdateAvailable,
                 std::cmp::Ordering::Greater => Status::Ahead,
-            }
-        } else {
-            Status::UnknownVersion
-        };
-        self.matched_asset = asset;
+            },
+            _ => Status::UnknownVersion,
+        }
     }
 }
 

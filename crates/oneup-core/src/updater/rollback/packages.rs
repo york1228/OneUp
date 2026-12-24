@@ -10,14 +10,10 @@ fn same_version(item: &Value, version: &str) -> bool {
     item["draft"] != true && normalize(version).is_some_and(|v| normalize(tag) == Some(v))
 }
 
-fn old_plan(
-    a: &ManagedApp,
-    r: &RollbackRecord,
-    raw: Value,
-) -> Result<(UpdatePlan, Option<String>)> {
+fn old_plan(a: &ManagedApp, r: &RollbackRecord, raw: Value) -> Result<UpdatePlan> {
     let missing = || format!("未在 GitHub 找到 v{} 的对应安装包", r.from_version);
     ensure!(same_version(&raw, &r.from_version), missing());
-    let release: Release = serde_json::from_value(raw.clone()).with_context(missing)?;
+    let release: Release = serde_json::from_value(raw).with_context(missing)?;
     // A resolver preference is not a lock. Keep every variant token, even when
     // the only remaining installer on the old release is for another platform.
     let from = &r.from_version;
@@ -42,25 +38,20 @@ fn old_plan(
             .any(|ext| asset.to_lowercase().ends_with(ext)),
         missing()
     );
-    let digest = raw["assets"]
-        .as_array()
-        .and_then(|items| items.iter().find(|i| i["name"] == asset)?["digest"].as_str())
-        .and_then(|v| v.strip_prefix("sha256:"))
-        .map(str::to_lowercase);
-    let checksum_asset = download::discover(&release, &asset);
-    Ok((
-        UpdatePlan {
-            app_id: a.id.clone(),
-            mode: a.mode,
-            target: a.executable.clone(),
-            from_version: Some(r.to_version.clone()),
-            to_version: release.tag_name,
-            elevated: a.mode == InstallMode::SystemInstaller,
-            asset,
-            checksum_asset,
-        },
+    let digest = download::digest(&release, &asset)?;
+    let checksum_asset = download::discover(&release, &asset)?;
+    Ok(UpdatePlan {
+        app_id: a.id.clone(),
+        mode: a.mode,
+        target: a.executable.clone(),
+        from_version: Some(r.to_version.clone()),
+        to_version: release.tag_name,
+        elevated: a.mode == InstallMode::SystemInstaller,
+        asset,
+        checksum_digest: None,
+        checksum_asset,
         digest,
-    ))
+    })
 }
 
 fn uninstall_plan(a: &ManagedApp, command: &str) -> Result<InstallerPlan> {
@@ -188,7 +179,7 @@ impl Engine<'_> {
         emit: &Progress<'_>,
     ) -> Result<Prepared> {
         let raw = self.old_release(r, github).await?;
-        let (plan, digest) = old_plan(a, r, raw)?;
+        let plan = old_plan(a, r, raw)?;
         let downloads = cache::root(self.paths, &self.store.settings()?)?.join("downloads");
         cache::directory(&downloads, true)?;
         let dir = tempfile::Builder::new()
@@ -208,11 +199,8 @@ impl Engine<'_> {
                 }
             })?;
         let hash = sha256(&path)?;
-        if let ChecksumStatus::Verified(expected) = status {
-            ensure!(expected == hash, "旧版安装包校验失败，未更改程序");
-        }
         ensure!(
-            digest.is_none_or(|expected| expected == hash),
+            matches!(status,ChecksumStatus::Verified(expected) if expected == hash),
             "旧版安装包校验失败，未更改程序"
         );
         let prepared = Prepared {
@@ -423,7 +411,7 @@ mod tests {
             {"name":"demo-1.0.0-arm64-setup.msi"},{"name":"demo-1.0.0-x64-setup.msi"},
             {"name":"demo-1.0.0-x64-setup.msi.sha256"}
         ]});
-        let (selected, _) = old_plan(&app, &record, old.clone())?;
+        let selected = old_plan(&app, &record, old.clone())?;
         assert_eq!(selected.asset, "demo-1.0.0-x64-setup.msi");
         assert_eq!(
             selected.checksum_asset.as_deref(),

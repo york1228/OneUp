@@ -32,6 +32,7 @@ fn release(names: &[&str]) -> Release {
         assets: names
             .iter()
             .map(|n| Asset {
+                digest: None,
                 name: n.to_string(),
             })
             .collect(),
@@ -100,6 +101,9 @@ impl Fixture {
         engine.close_timeout = std::time::Duration::ZERO;
         let mut release = release(&packages.iter().map(|(n, _)| *n).collect::<Vec<_>>());
         release.tag_name = tag.to_owned();
+        for (asset, (_, body)) in release.assets.iter_mut().zip(&packages) {
+            asset.digest = Some(format!("sha256:{:x}", Sha256::digest(body)));
+        }
         let tag = tag.to_owned();
         let responses: Vec<_> = packages
             .into_iter()
@@ -259,6 +263,26 @@ async fn portable_wrong_version_restores_everything() -> Result<()> {
 }
 
 #[tokio::test]
+async fn missing_digest_stops_before_downloading_or_launching() -> Result<()> {
+    let f = Fixture::new(SystemInstaller)?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let engine = Engine::new(&f.paths, &f.store, &Never)?.loopback(listener.local_addr()?)?;
+    drop(listener);
+    let mut r = release(&["demo-setup.exe"]);
+    let err = engine.update(&f.a, &r, &|_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("缺少 SHA-256"), "{err:#}");
+    r.assets[0].digest = Some("sha256:invalid".to_string());
+    assert!(
+        plan(&f.a, &r)
+            .unwrap_err()
+            .to_string()
+            .contains("摘要格式异常")
+    );
+    assert_eq!(fs::read(&f.a.executable)?, b"original");
+    Ok(())
+}
+
+#[tokio::test]
 async fn mismatch_before_install() -> Result<()> {
     let f = Fixture::new(Portable)?;
     let result = f
@@ -381,9 +405,10 @@ async fn cli_raw_and_tar_gz() -> Result<()> {
         ("demo.exe", binary().to_vec()),
     ] {
         let f = Fixture::new(SingleBinaryCli)?;
+        let hash = format!("{:x}", Sha256::digest(&data));
         assert_eq!(
             f.run(vec![(asset, data)], &Never).await?,
-            ChecksumStatus::NotProvided
+            ChecksumStatus::Verified(hash)
         );
         assert_eq!(fs::read(&f.a.executable)?, binary());
     }
@@ -522,7 +547,10 @@ async fn installer_scope_exit_and_cleanup() -> Result<()> {
                 .await;
             let h = f.store.history()?.remove(0);
             if code == 0 {
-                assert_eq!(result?, ChecksumStatus::NotProvided);
+                assert_eq!(
+                    result?,
+                    ChecksumStatus::Verified(format!("{:x}", Sha256::digest(marker.as_bytes())))
+                );
                 assert_eq!(h.outcome, Outcome::Succeeded);
                 assert!(h.message.contains(&format!("{flavor:?}")));
             } else {
@@ -590,3 +618,10 @@ async fn custom_cache_retention_and_job_isolation() -> Result<()> {
 
 #[path = "updates/rollback_tests.rs"]
 mod rollback_tests;
+#[test]
+fn contradictory_manifest_candidates_require_manual_review() -> Result<()> {
+    let f = Fixture::new(SystemInstaller)?;
+    let r = release(&["demo-setup.exe", "demo-setup.exe.sha256", "SHA256SUMS.txt"]);
+    assert!(plan(&f.a, &r).unwrap_err().to_string().contains("多份"));
+    Ok(())
+}

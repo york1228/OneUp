@@ -17,6 +17,7 @@ serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 semver = "1"
 regex = "1"
+quick-xml = "0.42"
 reqwest = { version = "0.12", features = ["json", "system-proxy"] }
 async-trait = "0.1"
 futures = "0.3"
@@ -28,6 +29,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 uuid = { version = "1", features = ["v4"] }
 glob = "0.3"
 sha2 = "0.10"
+time = { version = "0.3", features = ["parsing"] }
 flate2 = "1"
 tar = "0.4"
 zip = { version = "6", default-features = false, features = ["deflate"] }

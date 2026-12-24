@@ -2,9 +2,10 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::io::Write;
 
-pub(super) fn discover(r: &Release, name: &str) -> Option<String> {
+pub(super) fn discover(r: &Release, name: &str) -> Result<Option<String>> {
     let prefix = format!("{}.sha256", name.to_lowercase());
-    r.assets
+    let mut candidates: Vec<_> = r
+        .assets
         .iter()
         .filter_map(|a| {
             let s = a.name.to_lowercase();
@@ -36,8 +37,33 @@ pub(super) fn discover(r: &Release, name: &str) -> Option<String> {
             };
             Some((rank, &a.name))
         })
-        .min()
-        .map(|(_, n)| n.clone())
+        .collect();
+    if candidates.iter().any(|(rank, _)| *rank < 2) {
+        candidates.retain(|(rank, _)| *rank < 2);
+    }
+    ensure!(
+        candidates.len() <= 1,
+        "存在多份可能适用的校验文件，请手动核对发布页"
+    );
+    Ok(candidates.pop().map(|(_, name)| name.clone()))
+}
+pub(super) fn digest(release: &Release, name: &str) -> Result<Option<String>> {
+    let mut assets = release
+        .assets
+        .iter()
+        .filter(|a| a.name.eq_ignore_ascii_case(name));
+    let asset = assets.next().context("未找到安装包，请手动核对发布页")?;
+    ensure!(assets.next().is_none(), "安装包不唯一，请手动核对发布页");
+    asset
+        .digest
+        .as_deref()
+        .map(|raw| {
+            raw.strip_prefix("sha256:")
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_ascii_lowercase)
+                .context("安装包摘要格式异常，请手动核对发布页")
+        })
+        .transpose()
 }
 fn expected(text: &str, name: &str, per_file: bool) -> Result<String> {
     let mut found = None;
@@ -75,7 +101,35 @@ impl Engine<'_> {
             &p.to_version,
             name,
         ]);
-        Ok(self.client.get(url).send().await?.error_for_status()?)
+        let _guard = self.store.1.gate.lock().await;
+        let mut limit = self.store.github_limit("shared")?;
+        ensure!(
+            limit.retry_at.is_none_or(|until| until <= now()),
+            "GitHub 暂停了下载，请稍后重试"
+        );
+        let response = self
+            .client
+            .get(url)
+            .send()
+            .await
+            .map_err(reqwest::Error::without_url)?;
+        if matches!(
+            response.status(),
+            reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::FORBIDDEN
+        ) || response
+            .headers()
+            .contains_key(reqwest::header::RETRY_AFTER)
+        {
+            limit.update(now(), response.status(), response.headers(), true);
+            self.store.save_github_limit("shared", limit)?;
+            bail!("GitHub 暂停了下载，请稍后重试");
+        }
+        ensure!(
+            response.status() == reqwest::StatusCode::OK,
+            "HTTP status {}",
+            response.status()
+        );
+        Ok(response)
     }
     pub(super) async fn download(
         &self,
@@ -84,6 +138,10 @@ impl Engine<'_> {
         root: &Path,
         emit: &Progress<'_>,
     ) -> Result<(PathBuf, ChecksumStatus)> {
+        ensure!(
+            p.digest.is_some() || p.checksum_asset.is_some(),
+            "缺少 SHA-256 校验信息，已停止安装，请手动核对发布页"
+        );
         let path = root.join(if p.asset.to_lowercase().ends_with(".exe") {
             "package.exe"
         } else if p.asset.to_lowercase().ends_with(".msi") {
@@ -100,15 +158,19 @@ impl Engine<'_> {
             downloaded_bytes,
             total_bytes,
         });
-        let mut hash = Sha256::new();
-        while let Some(chunk) = response.chunk().await? {
+
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
             downloaded_bytes += chunk.len() as u64;
             ensure!(
                 downloaded_bytes <= 2 * 1024 * 1024 * 1024,
                 "Package exceeds 2 GiB"
             );
             file.write_all(&chunk)?;
-            hash.update(&chunk);
+
             emit(Event::Downloading {
                 downloaded_bytes,
                 total_bytes,
@@ -118,17 +180,43 @@ impl Engine<'_> {
         file.sync_all()?;
         drop(file);
         emit(Event::VerifyingChecksum);
+        let mut hash = Sha256::new();
+        let mut saved = std::fs::File::open(&path)?;
+        ensure!(
+            std::io::copy(&mut saved, &mut hash)? == downloaded_bytes,
+            "下载的安装包大小发生变化"
+        );
+        let actual = format!("{:x}", hash.finalize());
+        if let Some(expected) = &p.digest
+            && expected != &actual
+        {
+            return Err(UpdateError::ChecksumMismatch {
+                expected: expected.clone(),
+                actual,
+            }
+            .into());
+        }
         let Some(sibling) = &p.checksum_asset else {
-            return Ok((path, ChecksumStatus::NotProvided));
+            return Ok((path, ChecksumStatus::Verified(actual)));
         };
         let mut manifest = self.get(a, p, sibling).await?;
         let mut data = Vec::new();
-        while let Some(chunk) = manifest.chunk().await? {
+        while let Some(chunk) = manifest
+            .chunk()
+            .await
+            .map_err(reqwest::Error::without_url)?
+        {
             ensure!(
                 data.len() + chunk.len() <= 4 * 1024 * 1024,
                 "Checksum file too large"
             );
             data.extend_from_slice(&chunk);
+        }
+        if let Some(h) = &p.checksum_digest {
+            ensure!(
+                *h == format!("{:x}", Sha256::digest(&data)),
+                "作者校验文件的 SHA-256 不一致，请手动核对发布页"
+            );
         }
         let expected = expected(
             std::str::from_utf8(&data)?,
@@ -136,8 +224,8 @@ impl Engine<'_> {
             sibling
                 .to_lowercase()
                 .starts_with(&format!("{}.sha256", p.asset.to_lowercase())),
-        )?;
-        let actual = format!("{:x}", hash.finalize());
+        )
+        .context("校验文件缺少唯一有效的安装包摘要，请手动核对发布页")?;
         if expected != actual {
             return Err(UpdateError::ChecksumMismatch { expected, actual }.into());
         }

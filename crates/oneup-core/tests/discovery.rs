@@ -126,7 +126,10 @@ impl ReleaseSource for Mock {
         };
         Ok(Some(Release {
             tag_name: "v1.1.4".into(),
-            assets: vec![Asset { name: file.into() }],
+            assets: vec![Asset {
+                name: file.into(),
+                digest: None,
+            }],
         }))
     }
 }

@@ -39,7 +39,7 @@ test("selection keeps update and verification counts independent", () => {
   assert.deepEqual(s.unverified, [rows[2]]);
   assert.deepEqual(selection(rows, ["c"], updates).targets, []);
   assert.match(app, /更新已选[\s\S]*?targets.length/);
-  assert.match(app, /批量确认 .*unverified.length/);
+  assert.match(app, /批量确认来源 .*unverified.length/);
   const row = app.slice(app.indexOf("<article"), app.indexOf("</article>"));
   assert.match(row, /<input[^]*?stopPropagation\(\)/);
   assert.match(

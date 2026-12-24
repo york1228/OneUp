@@ -81,6 +81,7 @@ command!(get_bootstrap_state(d)->Bootstrap{d.bootstrap().await});
 command!(list_managed_apps(d)->Vec<Row>{d.list().await});
 command!(get_app_detail(d,id:String)->Details{d.detail(&id).await});
 command!(scan_local_apps(d)->Response<Candidate>{d.scan().await});
+command!(set_public_web(d,repositories:Vec<String>,enabled:bool)->(){d.set_public_web(repositories,enabled)});
 command!(verify_apps(d,ids:Vec<String>)->(){d.store.verify(&ids)});
 command!(detect_installation(_d,path:PathBuf)->(PathBuf,InstallMode){Ok(scanner::selected(&path,None)?)});
 command!(add_manual_app(d,binding:Binding)->String{d.save(None,binding).await});
@@ -88,8 +89,9 @@ command!(update_app_config(d,id:String,binding:Binding)->String{d.save(Some(id),
 command!(remove_managed_app(d,id:String)->bool{d.store.remove(&id)});
 command!(ignore_app(d,path:String)->(){d.ignore(path)});
 command!(unignore_app(d,path:String)->(){d.store.set_ignored(&path,false)});
-command!(check_updates(d)->Response<Row>{d.check(None).await});
-command!(check_app_update(d,id:String)->Response<Row>{d.check(Some(id)).await});
+command!(review_packages(d,ids:Vec<String>)->Response<Row>{d.review_packages(ids).await});
+command!(check_updates(d,force:Option<bool>)->Response<Row>{d.check(None,force.unwrap_or_default()).await});
+command!(check_app_update(d,id:String,force:Option<bool>)->Response<Row>{d.check(Some(id),force.unwrap_or_default()).await});
 command!(get_app_icon(d,id:String)->Option<String>{Ok(oneup_core::icons::get(&d,&d.get(&id)?).await)});
 command!(check_self_update(d)->updater::self_update::SelfUpdate{d.check_self_update().await});
 command!(install_self_update(d,app:AppHandle,version:String)->(){
@@ -132,6 +134,7 @@ command!(save_github_token(d,token:String)->(){
 });
 command!(clear_github_token(d)->(){d.secrets.delete_github_token()});
 command!(test_github_connection(d)->Quota{d.github()?.test_connection().await.map_err(anyhow::Error::msg)});
+command!(github_quota(d)->Quota{Ok(d.github()?.quota())});
 command!(get_download_cache_status(d)->CacheStatus{cache::status(&d.paths,&d.store)});
 command!(save_download_cache_settings(d,dir:Option<String>,auto_clean:bool)->CacheStatus{cache::save(&d.paths,&d.store,dir,auto_clean)});
 command!(clean_download_cache_now(d)->CleanResult{cache::clean(&d.paths,&d.store)});
@@ -253,6 +256,7 @@ fn main() {
             list_managed_apps,
             get_app_detail,
             scan_local_apps,
+            set_public_web,
             verify_apps,
             detect_installation,
             add_manual_app,
@@ -260,6 +264,7 @@ fn main() {
             remove_managed_app,
             ignore_app,
             unignore_app,
+            review_packages,
             check_updates,
             check_app_update,
             get_app_icon,
@@ -275,6 +280,7 @@ fn main() {
             save_github_token,
             clear_github_token,
             test_github_connection,
+            github_quota,
             export_config_file,
             import_config_file,
             open_path_in_explorer,

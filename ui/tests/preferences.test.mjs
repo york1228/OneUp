@@ -44,6 +44,9 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
   const { createRoot } = await import("react-dom/client");
   const { App } = await vite.ssrLoadModule("/src/main.tsx");
   const db = {
+    apps: [],
+    quota: { remaining: null, limit: null },
+    checks: [],
     settings: {
       last_seen_app_version: pkg.version,
       installer_mode: "Silent",
@@ -61,10 +64,52 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
       switch (cmd) {
         case "get_bootstrap_state":
           return {
-            apps: [],
+            apps: structuredClone(db.apps),
+            quota: structuredClone(db.quota),
             ignored: [],
             token_saved: false,
             settings: structuredClone(db.settings),
+          };
+        case "list_managed_apps":
+          return structuredClone(db.apps);
+        case "github_quota":
+          return structuredClone(db.quota);
+        case "start_update":
+        case "start_batch_update":
+          db.checks.push(args);
+          return [];
+        case "get_app_icon":
+          return null;
+        case "set_public_web":
+          for (const row of db.apps)
+            if (args.repositories.includes(row.binding.repository))
+              row.web_access = args.enabled ? "Public" : "Disabled";
+          break;
+        case "review_packages":
+          db.checks.push(args);
+          for (const r of db.apps)
+            if (args.ids.includes(r.binding.id)) {
+              r.version_only = false;
+              r.report.matched_asset = "setup.exe";
+            }
+          return {
+            items: structuredClone(
+              db.apps.filter((r) => args.ids.includes(r.binding.id)),
+            ),
+            quota: structuredClone(db.quota),
+          };
+        case "check_app_update":
+        case "check_updates":
+          db.checks.push(args);
+          return {
+            items: structuredClone(db.apps),
+            quota: structuredClone(db.quota),
+          };
+        case "get_app_detail":
+          return {
+            row: db.apps.find((r) => r.binding.id === args.id),
+            history: [],
+            rollback: null,
           };
         case "get_download_cache_status":
           return { size_bytes: 0, file_count: 0, path: "downloads" };
@@ -111,6 +156,63 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
       }),
   };
 }
+
+test("one banner survives reopen, counts independent failures and permits only on-demand retry after reset", async (t) => {
+  const { db, reload } = await renderApp(t);
+  const row = (id, state, error) => ({
+    binding: {
+      id,
+      name: id,
+      verified: true,
+      repository: "org/" + id,
+      executable: id + ".exe",
+      mode: "UserInstaller",
+    },
+    report: {
+      status: "Error",
+      latest: "v1.2.3",
+      error,
+      local: { normalized: "1.0.0" },
+      app: { updater_hints: [] },
+      evidence: [],
+    },
+    sources: [],
+    checked_at: 100000,
+    check_state: state,
+  });
+  db.apps = [
+    row("first", "Limited", "GitHub 已暂停检查，请在恢复后重试"),
+    row("second", "Deferred", "等待 GitHub 恢复后检查"),
+    row("third", "Failed", "程序路径无效"),
+  ];
+  const clock = t.mock.method(Date, "now", () => 200000000);
+  db.quota = { remaining: 0, limit: 60, retry_at: 200060 };
+  await reload();
+  assert.equal(document.querySelectorAll(".check-notice").length, 1);
+  const banner = find(".check-notice");
+  assert.match(banner.textContent, /1 款检查失败，2 款未检查/);
+  assert.match(banner.textContent, /1 分/);
+  assert.ok(find('[aria-label="强制刷新全部软件"]').disabled);
+  assert.equal(document.querySelectorAll(".row-reason").length, 1);
+  assert.match(find(".row-reason").textContent, /程序路径无效/);
+  assert.doesNotMatch(find("main").textContent, /0 项可更新/);
+  clock.mock.mockImplementation(() => 200061000);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+  });
+  assert.match(banner.textContent, /现在可以重试/);
+  assert.deepEqual(db.checks, []);
+  db.quota = { remaining: 55, limit: 60 };
+  db.apps = db.apps.map((row) => ({
+    ...row,
+    check_state: "Checked",
+    report: { ...row.report, error: null, status: "Current" },
+  }));
+  await click(".check-notice button");
+  assert.equal(db.checks.length, 1);
+  assert.equal(find(".check-notice"), null);
+  assert.equal(document.querySelectorAll(".status").length, 3);
+});
 
 test("install menu focuses the selection, navigates, and dismisses without saving", async (t) => {
   const { db } = await renderApp(t);
@@ -206,4 +308,171 @@ test("browser preview applies themes without native IPC", async (t) => {
   await click('[aria-label="浅色"]');
   assert.equal(document.documentElement.dataset.theme, "light");
   assert.deepEqual(db.themes, []);
+});
+test("primary pause allows known public checks and single checks but secondary stops them", async (t) => {
+  const { db, reload } = await renderApp(t);
+  db.apps = Array.from({ length: 9 }, (_, i) => ({
+    binding: {
+      id: "app" + i,
+      name: "app" + i,
+      repository: "org/app" + i,
+      verified: i > 1,
+      mode: "UserInstaller",
+      executable: "a.exe",
+    },
+    report: {
+      status: "Scanned",
+      error: null,
+      app: { updater_hints: [] },
+      evidence: [],
+    },
+    sources: [],
+    web_access: "Public",
+    check_state: i ? "Deferred" : "Limited",
+  }));
+  db.quota = { remaining: 0, retry_at: Date.now() / 1000 + 300 };
+  await reload();
+  const check = '[title="五分钟内重复检查会使用缓存"]';
+  assert.equal(find(check).disabled, false);
+  assert.match(find(".tabs").textContent, /尚未确认/);
+  assert.match(find(".tabs").textContent, /异常\s*0/);
+  assert.match(find(".tabs").textContent, /待核对\s*2/);
+  await click(check);
+  assert.doesNotMatch(document.body.textContent, /哪些是公开仓库/);
+  assert.equal(db.checks.length, 1);
+  await click('[aria-label="查看 app2 详情"]');
+  const button = Array.from(
+    document.querySelectorAll(".drawerbody button"),
+  ).find((b) => b.textContent === "检查更新");
+  assert.ok(button && !button.disabled);
+  await act(() => button.click());
+  assert.equal(db.checks[1].id, "app2");
+  db.quota.secondary = true;
+  await reload();
+  assert.equal(find(check).disabled, true);
+});
+test("nine apps, five discoveries, two sources overlap, expiry and targeted review", async (t) => {
+  const { db, reload } = await renderApp(t);
+  const clock = t.mock.method(Date, "now", () => 200000000);
+  db.apps = Array.from({ length: 9 }, (_, i) => ({
+    binding: {
+      id: "a" + i,
+      name: i === 2 ? "BatteryHub" : "app" + i,
+      repository: "org/app" + i,
+      verified: i >= 2,
+      mode: "UserInstaller",
+      executable: "a.exe",
+    },
+    report: {
+      status: i < 5 ? "UpdateAvailable" : "Current",
+      latest: i < 5 ? "v1.1.5" : "v1.1.4",
+      local: { normalized: "1.1.4" },
+      app: { updater_hints: [] },
+      evidence: [],
+    },
+    sources: [],
+    web_access: "Public",
+    version_only: true,
+    check_state: "Cached",
+  }));
+  db.quota = { remaining: 0, retry_at: 200060 };
+  await reload();
+  assert.match(
+    find(".package-summary").textContent,
+    /发现 5 款新版.*5 款待核对安装包.*0 款可安装/,
+  );
+  assert.equal(
+    [...document.querySelectorAll("article button")].filter(
+      (b) => b.textContent === "确认来源",
+    ).length,
+    2,
+  );
+  assert.equal(find(".package-summary button").disabled, false);
+  assert.equal(find(".check-notice"), null);
+  db.quota.secondary = true;
+  await reload();
+  assert.equal(find(".package-summary button"), null);
+  assert.match(find(".check-notice").textContent, /暂时|暂停/);
+  clock.mock.mockImplementation(() => 200061000);
+  db.quota = { remaining: 52 };
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+  });
+  assert.doesNotMatch(
+    find(".check-notice").textContent,
+    /已用完|强制刷新也会等待|已暂停/,
+  );
+  assert.deepEqual(db.checks, []);
+  const one = [...document.querySelectorAll("article")].find((el) =>
+    el.textContent.includes("BatteryHub"),
+  );
+  await act(() =>
+    [...one.querySelectorAll("button")]
+      .find((b) => b.textContent === "核对安装包")
+      .click(),
+  );
+  assert.deepEqual(db.checks, [{ ids: ["a2"] }]);
+  await click(".package-summary button");
+  assert.deepEqual(db.checks[1], { ids: ["a0", "a1", "a3", "a4"] });
+  assert.match(
+    find(".package-summary").textContent,
+    /0 款待核对安装包.*3 款可安装/,
+  );
+  assert.equal(find(".package-summary button"), null);
+  db.apps[0].web_access = "Unconfirmed";
+  await reload();
+  await click('[title="五分钟内重复检查会使用缓存"]');
+  assert.deepEqual(db.checks[2], {});
+  assert.doesNotMatch(document.body.textContent, /哪些是公开仓库/);
+});
+test("verified public digests keep single, selected and detail actions available during a primary pause", async (t) => {
+  const { db, reload } = await renderApp(t);
+  db.quota = { remaining: 0, limit: 60, retry_at: Date.now() / 1000 + 500 };
+  const digest = "sha256:" + "a".repeat(64);
+  db.apps = Array.from({ length: 3 }, (_, i) => ({
+    binding: {
+      id: "a" + i,
+      name: "App" + i,
+      verified: i !== 2,
+      repository: "org/app" + i,
+      mode: "UserInstaller",
+      executable: "a.exe",
+    },
+    report: {
+      status: "UpdateAvailable",
+      latest: "v2.0.0",
+      matched_asset: "setup.exe",
+      local: { normalized: "1.0.0" },
+      app: { updater_hints: [] },
+      evidence: [],
+    },
+    reviewed_digest: digest,
+    reviewed_manifest: null,
+    web_access: "Public",
+    version_only: false,
+    check_state: "Checked",
+    sources: [],
+  }));
+  await reload();
+  assert.equal(find(".check-notice"), null);
+  assert.match(find(".package-summary").textContent, /2 款可安装/);
+  const byText = (sel, str) =>
+    [...document.querySelectorAll(sel)].find((b) =>
+      b.textContent.startsWith(str),
+    );
+  await act(() => byText("article button", "更新").click());
+  assert.equal(db.checks[0].target.reviewed_digest, digest);
+  await click('[aria-label="选择 App0"]');
+  await click('[aria-label="选择 App1"]');
+  await act(() => byText("header button", "更新已选").click());
+  assert.deepEqual(
+    db.checks[1].targets.map((x) => x.id),
+    ["a0", "a1"],
+  );
+  await click('[aria-label="查看 App0 详情"]');
+  assert.equal(byText(".drawerbody button", "立即更新").disabled, false);
+  db.quota.secondary = true;
+  await reload();
+  assert.equal(byText("header button", "全部更新").disabled, true);
+  assert.equal(byText("article button", "更新"), undefined);
 });

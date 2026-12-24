@@ -11,7 +11,6 @@ import { isTauri } from "@tauri-apps/api/core";
 import {
   ArrowRight,
   ArrowUp,
-  Check,
   ChevronRight,
   CircleAlert,
   CircleCheck,
@@ -26,7 +25,6 @@ import {
   Settings2,
   Sun,
   X,
-  GitBranch,
 } from "lucide-react";
 import {
   active,
@@ -42,6 +40,9 @@ import {
 import { modes, sections, filters, stages, statuses } from "./zh";
 import {
   selection,
+  held,
+  totals,
+  checkSummary,
   ready,
   matches,
   failed,
@@ -56,6 +57,13 @@ import { WelcomeArt } from "./welcome";
 import { highlights, shouldShowNotes } from "./releaseNotes";
 import type { SelfUpdate } from "./api";
 import { enqueue, countdown, type Toast } from "./toast";
+import {
+  canUseFiles,
+  canCheck,
+  packageLabel,
+  needsPackage,
+  waitText,
+} from "./checks";
 import { DownloadRates } from "./speed";
 
 const empty: Bootstrap = {
@@ -126,6 +134,8 @@ function ToastItem({
   );
 }
 function Status({
+  paused,
+  reviewing,
   row,
   event,
   speed,
@@ -133,6 +143,8 @@ function Status({
   row: Row;
   event?: Progress;
   speed?: string;
+  paused: boolean;
+  reviewing: boolean;
 }) {
   const state = row.report.status;
   const color = failed(event)
@@ -157,7 +169,17 @@ function Status({
         }
       >
         <i />
-        {statuses[state]}
+        {held(row)
+          ? row.check_state === "Deferred"
+            ? "未检查"
+            : paused
+              ? "检查暂停"
+              : "可重新检查"
+          : row.version_only || state === "UpdateAvailable"
+            ? packageLabel(row, paused, reviewing)
+            : row.check_state === "Cached" && state === "Current"
+              ? "上次已是最新"
+              : statuses[state]}
       </span>
     );
   const pct =
@@ -209,6 +231,16 @@ export function App() {
     [query, search] = useState(""),
     [tab, filter] = useState(0);
   const [quota, rate] = useState<Quota>({ remaining: null, limit: null });
+  const [now, setNow] = useState(() => Date.now() / 1000);
+  const wait = Math.max(0, (quota.retry_at ?? 0) - now);
+  const paused = wait > 0;
+  useEffect(() => {
+    if (!quota.retry_at) return;
+    setNow(Date.now() / 1000);
+    if (!paused) return;
+    const timer = setInterval(() => setNow(Date.now() / 1000), 1000);
+    return () => clearInterval(timer);
+  }, [quota.retry_at, paused]);
   const [busy, mark] = useState(""),
     [error, warn] = useState(false),
     [toasts, setToasts] = useState<Toast[]>([]);
@@ -250,7 +282,6 @@ export function App() {
   };
   const [loaded, load] = useState(false),
     [time, checked] = useState(""),
-    [pending, confirmRows] = useState<Row[]>([]),
     [unmatchedQuery, searchUnmatched] = useState("");
   const [mode, theme] = useState<(typeof themes)[number]>(() => {
     const saved = localStorage.getItem("theme");
@@ -292,12 +323,25 @@ export function App() {
       warn(true);
       say(String(e), true);
     } finally {
+      if (
+        isTauri() &&
+        ["更新", "检查 OneUp 更新", "升级", "连接 GitHub", "回退"].includes(
+          label,
+        )
+      ) {
+        await api
+          .quota()
+          .then(rate)
+          .catch(() => {});
+      }
       lock.current = false;
       mark("");
     }
   };
   async function refresh() {
-    set(await api.boot());
+    const boot = await api.boot();
+    set(boot);
+    if (boot.quota) rate(boot.quota);
     load(true);
   }
   useEffect(() => {
@@ -314,6 +358,7 @@ export function App() {
         await api.settings(boot.settings);
       }
       set(boot);
+      if (boot.quota) rate(boot.quota);
       load(true);
     });
     const closing = listen("oneup://busy", () => {
@@ -359,6 +404,25 @@ export function App() {
     };
   }, [mode]);
   const apps = data.apps;
+  const problems = apps.filter((r) => r.report.error || held(r));
+  const checkBlocked = !apps.some((r) => canCheck(r, quota, now));
+  const filesAllowed = (r: Row) => canUseFiles(r, quota, now);
+  const waiting = apps.filter(needsPackage);
+  const resumable = waiting.filter(filesAllowed);
+  const installable = apps.filter(
+    (r) => r.binding.verified && ready(r) && filesAllowed(r),
+  );
+  const restricted = apps.some(
+    (r) =>
+      !filesAllowed(r) &&
+      (ready(r) || needsPackage(r) || !canCheck(r, quota, now)),
+  );
+  const [reviewing, setReviewing] = useState<string[]>([]);
+  const interrupted =
+    (paused && restricted) ||
+    apps.some(held) ||
+    (!paused && !!quota.retry_at && waiting.length > 0);
+  const issues = totals(apps);
   const updates = apps.filter(ready);
   const count = (i: number) =>
     apps.filter((r) => matches(r, events[r.binding.id], i)).length;
@@ -380,7 +444,14 @@ export function App() {
           .includes(query.trim().toLowerCase()),
     )
     .sort((a, b) => Number(ready(b)) - Number(ready(a)));
-  const { picked, targets, unverified } = selection(rows, selected, updates);
+  const {
+    picked,
+    targets: matchedTargets,
+    unverified,
+  } = selection(rows, selected, updates);
+  const targets = matchedTargets.filter(
+    (r) => r.binding.verified && filesAllowed(r),
+  );
   const checkSelf = () =>
     run("检查 OneUp 更新", async () => {
       const info = await api.checkSelf();
@@ -435,6 +506,13 @@ export function App() {
       filter(0);
       search("");
       const n = fresh.apps.length - apps.length;
+      const errors = res.items.filter((item) => item.report.error).length;
+      if (errors)
+        return (
+          (n > 0 ? "已添加 " + n + " 款软件，" : "") +
+          errors +
+          " 款候选软件暂时无法核对，请稍后重新扫描"
+        );
       return n > 0
         ? "已添加 " + n + " 款软件，请核对 GitHub 仓库"
         : "扫描完成，未发现新的匹配软件";
@@ -464,16 +542,36 @@ export function App() {
       await refresh();
       say(
         items.length === 1
-          ? "已确认 " + items[0].binding.name
-          : "已确认 " + items.length + " 款软件",
+          ? "已确认来源 · " + items[0].binding.name
+          : "已确认 " + items.length + " 款软件的来源",
         false,
         undefined,
         items.length,
       );
     });
-  const check = (id?: string) =>
+  const review = (rows: Row[]) =>
+    run("核对安装包", async () => {
+      if (!rows.length || !rows.every(filesAllowed)) return;
+      const ids = rows.map((r) => r.binding.id);
+      setReviewing(ids);
+      try {
+        const response = await api.review(ids);
+        rate(response.quota);
+        set((old) => ({
+          ...old,
+          apps: old.apps.map(
+            (r) =>
+              response.items.find((i) => i.binding.id === r.binding.id) ?? r,
+          ),
+        }));
+        if (!response.quota.retry_at) return checkSummary(response.items);
+      } finally {
+        setReviewing([]);
+      }
+    });
+  const check = (id?: string, force = false) =>
     run(id === undefined ? "检查更新" : "检查 " + id, async () => {
-      const r = await api.check(id);
+      const r = force ? await api.check(id, true) : await api.check(id);
       rate(r.quota);
       set((old) => ({
         ...old,
@@ -486,36 +584,32 @@ export function App() {
           Object.entries(old).filter(([key]) => id && id !== key),
         ),
       );
-      if (id !== undefined) {
-        const row = r.items[0];
-        if (row.report.error)
-          throw new Error(
-            row.binding.name + " 检查失败 · " + reason(row.report.error),
-          );
-        return "已检查 " + row.binding.name;
-      }
-      checked(
-        new Date().toLocaleTimeString("zh-CN", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
-      );
-      return "检查完成，" + r.items.filter(ready).length + " 项可更新";
+      const { failed, pending, checked: fresh } = totals(r.items);
+      if (id === undefined && fresh && !failed && !pending)
+        checked(
+          new Date().toLocaleTimeString("zh-CN", {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+        );
+      else if (id === undefined) checked("");
+      if (failed || pending || r.quota.retry_at) return;
+      return checkSummary(r.items);
     });
   const start = (items: Row[]) =>
     run("更新", async () => {
-      const targets = items.map(({ binding: b, report: r }) => ({
-        id: b.id,
-        tag: r.latest!,
-        asset: r.matched_asset!,
-      }));
-      const ids = items
-        .filter((r) => !r.binding.verified)
-        .map((r) => r.binding.id);
+      const targets = items.map(
+        ({ binding: b, report: r, reviewed_digest, reviewed_manifest }) => ({
+          id: b.id,
+          reviewed_digest,
+          reviewed_manifest,
+          repository: b.repository,
+          tag: r.latest!,
+          asset: r.matched_asset!,
+        }),
+      );
       choose([]);
-      confirmRows([]);
       select("");
-      if (ids.length) await api.verify(ids);
       const apply = (items: Progress[]) => {
         for (const item of items) meter.observe(item, performance.now());
         progress((old) => ({
@@ -548,13 +642,10 @@ export function App() {
       }
     });
   const update = (items: Row[]) => {
-    const targets = items.filter(ready);
-    if (!targets.length) return;
-    if (targets.some((r) => !r.binding.verified)) confirmRows(targets);
-    else void start(targets);
+    const targets = items.filter((r) => r.binding.verified && ready(r));
+    if (targets.length && targets.every(filesAllowed)) void start(targets);
   };
   const editRow = (id: string) => {
-    confirmRows([]);
     select("");
     modal({ id });
   };
@@ -624,36 +715,6 @@ export function App() {
             })}
           </div>
           <button
-            className="quota"
-            title="匿名访问每小时限查 60 次（整点自动恢复）；点击前往设置配置免费 GitHub Token 可提升至 5000 次/小时"
-            onClick={() => {
-              go(1);
-              requestAnimationFrame(() => {
-                const el = document.getElementById("github-token");
-                el?.focus();
-                el?.scrollIntoView({ behavior: "smooth", block: "center" });
-              });
-            }}
-          >
-            <GitBranch size={15} />
-            {quota.remaining != null
-              ? "GitHub 剩余 " +
-                quota.remaining +
-                (quota.limit ? "/" + quota.limit : "")
-              : data.token_saved
-                ? "已设置令牌"
-                : "GitHub · 未检查"}
-            <i
-              className={
-                quota.remaining === 0
-                  ? "low"
-                  : quota.remaining != null || data.token_saved
-                    ? "good"
-                    : ""
-              }
-            />
-          </button>
-          <button
             disabled={disabled}
             className="version ghost"
             title="检查 OneUp 更新"
@@ -689,7 +750,7 @@ export function App() {
                       disabled={disabled}
                       onClick={() => verify(unverified)}
                     >
-                      批量确认 ({unverified.length})
+                      批量确认来源 ({unverified.length})
                     </button>
                   )}
                 </>
@@ -700,13 +761,23 @@ export function App() {
                     扫描本机
                   </button>
                   <button
-                    disabled={disabled || !apps.length}
+                    disabled={disabled || checkBlocked}
+                    title="五分钟内重复检查会使用缓存"
                     onClick={() => check()}
                   >
                     <RefreshCw
                       className={busy === "检查更新" ? "animate-spin" : ""}
                     />
                     检查更新
+                  </button>
+                  <button
+                    className="small"
+                    aria-label="强制刷新全部软件"
+                    title="强制刷新全部软件，跳过五分钟缓存，逐个核对 GitHub 发布信息"
+                    disabled={disabled || paused || !apps.length}
+                    onClick={() => check(undefined, true)}
+                  >
+                    强制刷新
                   </button>
                 </>
               )}
@@ -716,7 +787,8 @@ export function App() {
                 onClick={() => update(targets)}
               >
                 <ArrowUp />
-                {picked.length ? "更新已选" : "全部更新"} ({targets.length})
+                {picked.length ? "更新已选" : "全部更新"}{" "}
+                {targets.length ? "(" + targets.length + ")" : ""}
               </button>
               <button disabled={disabled} onClick={() => modal({})}>
                 <Plus />
@@ -735,6 +807,106 @@ export function App() {
           </div>
         ) : page === 0 ? (
           <>
+            {(interrupted || problems.length > 0) && (
+              <section className="check-notice" aria-label="检查结果">
+                <details>
+                  <summary>
+                    {interrupted
+                      ? paused
+                        ? checkBlocked
+                          ? "GitHub 暂停了检查"
+                          : "部分检查暂缓，已核对的软件仍可更新"
+                        : "检查尚未完成"
+                      : "部分软件未能完成检查"}
+                    {interrupted && " · " + waitText(wait)} · 查看详情
+                  </summary>
+                  <p>
+                    {checkSummary(apps, false, installable.length)}
+                    {issues.pending || issues.failed
+                      ? "。未确认的版本会保留上次记录。"
+                      : ""}
+                  </p>
+                  <button
+                    className="small"
+                    disabled={disabled || checkBlocked}
+                    onClick={() => check()}
+                  >
+                    重新检查
+                  </button>
+                  {paused && quota.retry_at && (
+                    <p>
+                      {quota.secondary &&
+                      (quota.web_retry_at ?? quota.retry_at) > now
+                        ? "GitHub 要求稍后再试。"
+                        : "GitHub 暂时限制了部分请求。可以正常更新的软件会显示「更新」。"}
+                      预计{" "}
+                      {new Date(quota.retry_at * 1000).toLocaleString("zh-CN")}{" "}
+                      后可手动重试，强制刷新也会等待。
+                    </p>
+                  )}
+                  {problems.map((r) => (
+                    <div key={r.binding.id} className="between">
+                      <button
+                        className="link"
+                        onClick={() => select(r.binding.id)}
+                      >
+                        {r.binding.name}
+                      </button>
+                      <span>
+                        {held(r)
+                          ? r.check_state === "Deferred"
+                            ? "未检查"
+                            : paused
+                              ? "检查中断"
+                              : "可重新检查"
+                          : reason(r.report.error!)}{" "}
+                        ·{" "}
+                        {r.checked_at
+                          ? "上次成功 " +
+                            new Date(r.checked_at * 1000).toLocaleString(
+                              "zh-CN",
+                            )
+                          : "暂无成功记录"}
+                      </span>
+                      <button
+                        className="link"
+                        onClick={() =>
+                          run("查看发布页", () =>
+                            api.external(
+                              "https://github.com/" +
+                                r.binding.repository +
+                                "/releases",
+                            ),
+                          )
+                        }
+                      >
+                        查看发布页
+                      </button>
+                    </div>
+                  ))}
+                </details>
+              </section>
+            )}
+            {!!issues.found && (
+              <div className="package-summary between">
+                <span>
+                  发现 {issues.found} 款新版 · {waiting.length} 款待核对安装包 ·{" "}
+                  {installable.length} 款可安装
+                </span>
+                {!!waiting.length &&
+                  (!resumable.length ? (
+                    <span>安装包核对暂缓</span>
+                  ) : (
+                    <button
+                      className="primary small"
+                      disabled={disabled}
+                      onClick={() => review(resumable)}
+                    >
+                      {reviewing.length ? "正在核对安装包" : "继续核对安装包"}
+                    </button>
+                  ))}
+              </div>
+            )}
             <div className="tools">
               <div className="tabs">
                 {filters.map((label, i) =>
@@ -747,7 +919,14 @@ export function App() {
                         filter(i);
                       }}
                     >
-                      {label} <span>{count(i)}</span>
+                      {i === 1 ? "发现新版" : label}{" "}
+                      <span>
+                        {i === 1 &&
+                        !issues.found &&
+                        (issues.pending || issues.failed)
+                          ? "尚未确认"
+                          : count(i)}
+                      </span>
                     </button>
                   ),
                 )}
@@ -819,7 +998,7 @@ export function App() {
                     手动添加软件
                   </button>
                 </div>
-                <small>新发现的软件会先请你核对，确认后才会更新。</small>
+                <small>请确认新匹配的软件来源。安装包由 OneUp 核对。</small>
               </div>
             ) : !rows.length ? (
               <p className="py-6 text-center">
@@ -855,7 +1034,15 @@ export function App() {
                 {rows.map((r) => {
                   const { binding: b, report: t } = r;
                   const event = lastEvent(r, events[b.id]);
-                  const detail = event?.reason || event?.warning || t.error;
+                  const detail =
+                    (event?.reason &&
+                    !/GitHub 已暂停检查|等待 GitHub 恢复后检查/.test(
+                      event.reason,
+                    )
+                      ? event.reason
+                      : null) ||
+                    event?.warning ||
+                    (held(r) ? null : t.error);
                   const stale = event?.stage === "PlanChanged";
                   return (
                     <article
@@ -903,6 +1090,14 @@ export function App() {
                                 ? "（上次）"
                                 : ""}
                             </code>
+                            {!ready(r) &&
+                              t.latest &&
+                              (held(r) || t.status === "UpdateAvailable") && (
+                                <code className="accent">
+                                  {held(r) ? "上次 " : "新版 "}
+                                  {t.latest}
+                                </code>
+                              )}
                             {ready(r) && (
                               <>
                                 <ArrowRight size={13} />
@@ -912,7 +1107,13 @@ export function App() {
                           </div>
                           <small>{modes[b.mode]}</small>
                         </div>
-                        <Status speed={rates[b.id]} row={r} event={event} />
+                        <Status
+                          paused={held(r) ? paused : !filesAllowed(r)}
+                          reviewing={reviewing.includes(b.id)}
+                          speed={rates[b.id]}
+                          row={r}
+                          event={event}
+                        />
                         <div className="actions">
                           {!b.verified ? (
                             <>
@@ -924,8 +1125,7 @@ export function App() {
                                   verify([r]);
                                 }}
                               >
-                                <Check />
-                                确认
+                                确认来源
                               </button>
                               <button
                                 className="small ghost"
@@ -938,10 +1138,38 @@ export function App() {
                                 忽略
                               </button>
                             </>
-                          ) : ready(r) ? (
+                          ) : needsPackage(r) && filesAllowed(r) ? (
                             <button
                               className="small tint"
                               disabled={disabled}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void review([r]);
+                              }}
+                            >
+                              {t.error ? "重试核对" : "核对安装包"}
+                            </button>
+                          ) : t.status === "UpdateAvailable" &&
+                            (!filesAllowed(r) || t.error) ? (
+                            <button
+                              className="small"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void run("查看发布页", () =>
+                                  api.external(
+                                    "https://github.com/" +
+                                      b.repository +
+                                      "/releases",
+                                  ),
+                                );
+                              }}
+                            >
+                              查看发布页
+                            </button>
+                          ) : ready(r) ? (
+                            <button
+                              className="small tint"
+                              disabled={disabled || !filesAllowed(r)}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 update([r]);
@@ -949,10 +1177,10 @@ export function App() {
                             >
                               {failed(event) ? "重试" : "更新"}
                             </button>
-                          ) : t.error || failed(event) ? (
+                          ) : (t.error && !held(r)) || failed(event) ? (
                             <button
                               className="small"
-                              disabled={disabled}
+                              disabled={disabled || !canCheck(r, quota, now)}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 check(b.id);
@@ -1046,7 +1274,7 @@ export function App() {
             checkSelf={checkSelf}
             setInstallerMode={setInstallerMode}
             showNotes={() => showNotes(true)}
-            {...{ data, run, rate, refresh, disabled }}
+            {...{ data, run, rate, quota, refresh, disabled }}
             onImport={() => {
               inbox([]);
               progress({});
@@ -1055,68 +1283,7 @@ export function App() {
           />
         )}
       </main>
-      {!!pending.length && (
-        <Overlay
-          title="首次更新，请核对软件来源"
-          onClose={() => confirmRows([])}
-        >
-          <div className="drawerbody">
-            <p>
-              请确认下列软件与 GitHub 仓库相符。确认后将开始更新本次选择的{" "}
-              {pending.length} 款软件。
-            </p>
-            {pending
-              .filter((r) => !r.binding.verified)
-              .map(({ binding: b, report: r }) => (
-                <section key={b.id} className="panel info">
-                  <dt>软件</dt>
-                  <dd>
-                    <strong>{b.name}</strong> · {r.latest}
-                  </dd>
-                  <dt>本机路径</dt>
-                  <dd>
-                    <code>{b.executable}</code>
-                  </dd>
-                  <dt>GitHub</dt>
-                  <dd>
-                    <button
-                      className="link"
-                      onClick={() =>
-                        run("打开仓库", () =>
-                          api.external("https://github.com/" + b.repository),
-                        )
-                      }
-                    >
-                      {b.repository}
-                    </button>
-                  </dd>
-                  <dt>安装包</dt>
-                  <dd>
-                    <code>{r.matched_asset}</code>
-                  </dd>
-                  <div />
-                  <button
-                    className="link justify-self-start"
-                    onClick={() => editRow(b.id)}
-                  >
-                    编辑信息
-                  </button>
-                </section>
-              ))}
-            <div className="actions justify-end">
-              <button onClick={() => confirmRows([])}>取消</button>
-              <button
-                disabled={disabled}
-                className="primary"
-                onClick={() => start(pending)}
-              >
-                确认无误并开始更新
-              </button>
-            </div>
-          </div>
-        </Overlay>
-      )}
-      {current && !edit && !pending.length && (
+      {current && !edit && (
         <Details
           checking={busy === "检查 " + drawer}
           icon={
@@ -1131,6 +1298,26 @@ export function App() {
           onClose={() => select("")}
           onEdit={() => editRow(drawer)}
           onCheck={() => check(drawer)}
+          paused={!filesAllowed(current)}
+          checkBlocked={!canCheck(current, quota, now)}
+          onPublic={() =>
+            run("设置检查方式", async () => {
+              await api.publicWeb(
+                [current.binding.repository],
+                current.web_access === "Disabled",
+              );
+              await refresh();
+            })
+          }
+          onVerify={() => verify([current])}
+          onIgnore={() =>
+            ignore(current.binding.executable, current.binding.name)
+          }
+          reviewing={reviewing.includes(drawer)}
+          wait={wait}
+          onForce={() =>
+            needsPackage(current) ? review([current]) : check(drawer, true)
+          }
           onUpdate={() => update([current])}
           onRollback={async () => {
             progress((old) =>

@@ -16,18 +16,25 @@ pub struct SelfUpdate {
     pub asset_name: Option<String>,
     pub download_url: Option<String>,
     pub checksum_url: Option<String>,
+    #[serde(skip)]
+    digest: Option<String>,
 }
 
 fn describe(raw: serde_json::Value) -> Result<SelfUpdate> {
     let notes = raw["body"].as_str().unwrap_or_default().to_owned();
     let release: Release = serde_json::from_value(raw)?;
-    let tag = release.tag_name;
+    let tag = release.tag_name.clone();
     let latest = Version::parse(tag.strip_prefix('v').unwrap_or(&tag))?;
     let name = format!("OneUp_{latest}_x64-setup.exe");
-    let has = |name: &str| release.assets.iter().any(|a| a.name == name);
+    let has = |name: &str| release.assets.iter().filter(|a| a.name == name).count() == 1;
     let base = format!("https://github.com/{REPO}/releases");
     let url = |name: &str| has(name).then(|| format!("{base}/download/{tag}/{name}"));
     Ok(SelfUpdate {
+        digest: if has(&name) {
+            download::digest(&release, &name)?
+        } else {
+            None
+        },
         current_version: CURRENT.into(),
         latest_version: latest.to_string(),
         update_available: latest.cmp_precedence(&Version::parse(CURRENT)?).is_gt(),
@@ -43,7 +50,7 @@ impl Desktop {
     pub async fn check_self_update(&self) -> Result<SelfUpdate> {
         let raw = self
             .github()?
-            .get(format!("repos/{REPO}/releases/latest"))
+            .read_release(REPO, false, false)
             .await
             .map_err(anyhow::Error::msg)?
             .context("暂时没有可用的正式版")?;
@@ -77,7 +84,9 @@ impl Desktop {
             from_version: Some(CURRENT.into()),
             to_version: info.release_url.rsplit('/').next().unwrap().into(),
             elevated: false,
+            checksum_digest: None,
             checksum_asset: Some(SUMS.into()),
+            digest: info.digest,
         };
         let engine = Engine::new(&self.paths, &self.store, &NativeLauncher)?;
         let _guard = lock(&self.paths)?;

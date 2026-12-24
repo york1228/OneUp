@@ -128,8 +128,15 @@ async fn installer_missing_variant_or_bad_digest_never_launches() -> Result<()> 
             "未在 GitHub 找到",
         ),
         (
+            vec![(TAG, Some(old_metadata("demo-1.0.0-x64-setup.exe", "bad")))],
+            "摘要格式异常",
+        ),
+        (
             vec![
-                (TAG, Some(old_metadata("demo-1.0.0-x64-setup.exe", "bad"))),
+                (
+                    TAG,
+                    Some(old_metadata("demo-1.0.0-x64-setup.exe", &"0".repeat(64))),
+                ),
                 (OLD, Some("Inno Setup".into())),
             ],
             "校验失败",
@@ -383,7 +390,7 @@ async fn portable_undo_protects_data_guard_and_newer_release() -> Result<()> {
     assert_eq!(fs::read(root.join("added.dll"))?, b"added");
     let cache = rusqlite::Connection::open(&f.paths.database)?;
     cache.execute(
-        "INSERT INTO etag_cache VALUES('org/demo','tag',?,unixepoch())",
+        "INSERT INTO etag_cache VALUES('public:repos/org/demo/releases/latest','tag',?,unixepoch())",
         [br#"{"tag_name":"v2.0.0","assets":[{"name":"demo-windows-portable.zip"}]}"#.as_slice()],
     )?;
     assert!(matches!(f.undo().await?, RollbackResult::Completed { .. }));
