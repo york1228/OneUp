@@ -184,24 +184,33 @@ export function SettingsPage({
     <fieldset className="settings" disabled={disabled}>
       <section className="panel">
         <h3>安装程序更新方式</h3>
-        <select
+        <div
+          className="install-options"
+          role="radiogroup"
           aria-label="安装程序更新方式"
-          value={s.installer_mode}
-          onChange={(e) =>
-            save({
-              installer_mode:
-                e.target.value === "Interactive" ? "Interactive" : "Silent",
-            })
-          }
         >
-          <option value="Silent">静默原位升级（推荐）</option>
-          <option value="Interactive">弹出安装向导手动确认</option>
-        </select>
-        <p>
-          {s.installer_mode === "Silent"
-            ? "支持静默安装时，直接覆盖原安装目录，无需反复点下一步。"
-            : "保留厂商安装界面，可手动确认安装路径。请使用原目录，以便更新后核对版本。"}
-        </p>
+          {(["Silent", "Interactive"] as const).map((mode) => (
+            <label key={mode} className="install-option">
+              <input
+                type="radio"
+                name="installer_mode"
+                value={mode}
+                checked={s.installer_mode === mode}
+                onChange={() => save({ installer_mode: mode })}
+              />
+              <span>
+                <strong>
+                  {mode === "Silent" ? "静默安装（推荐）" : "弹出向导"}
+                </strong>
+                <small>
+                  {mode === "Silent"
+                    ? "自动安装，不支持时会打开向导。"
+                    : "逐步确认安装选项，请保留原安装目录。"}
+                </small>
+              </span>
+            </label>
+          ))}
+        </div>
       </section>
       <CacheCard {...{ run, refresh, data, disabled }} />
       <section className="panel">

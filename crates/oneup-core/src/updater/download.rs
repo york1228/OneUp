@@ -92,6 +92,11 @@ impl Engine<'_> {
         let mut response = self.get(a, p, &p.asset).await?;
         let total_bytes = response.content_length();
         let mut downloaded_bytes = 0;
+        // Start each rate sample before the first chunk, even without Content-Length.
+        emit(Event::Downloading {
+            downloaded_bytes,
+            total_bytes,
+        });
         let mut hash = Sha256::new();
         while let Some(chunk) = response.chunk().await? {
             downloaded_bytes += chunk.len() as u64;

@@ -50,6 +50,7 @@ import { WelcomeArt } from "./welcome";
 import { highlights, shouldShowNotes } from "./releaseNotes";
 import type { SelfUpdate } from "./api";
 import { enqueue, countdown, type Toast } from "./toast";
+import { DownloadRates } from "./speed";
 import "./style.css";
 
 const empty: Bootstrap = {
@@ -121,11 +122,11 @@ function ToastItem({
 function Status({
   row,
   event,
-  interactive,
+  speed,
 }: {
   row: Row;
   event?: Progress;
-  interactive: boolean;
+  speed?: string;
 }) {
   const state = row.report.status;
   const color = failed(event)
@@ -161,11 +162,12 @@ function Status({
     <div className={"stage " + color}>
       <span className="tabular-nums">
         {event.stage === "Installing" && row.binding.mode.endsWith("Installer")
-          ? interactive
-            ? "正在运行安装向导…"
-            : "正在原位静默更新到 " + row.binding.install_path + "…"
+          ? "正在运行安装程序…"
           : stages[event.stage]}
         {pct != null && " · " + pct + "%"}
+        {event.stage === "Downloading" && (
+          <span className="speed">{speed ?? "—"}</span>
+        )}
       </span>
       {active(event) && (
         <div
@@ -247,6 +249,22 @@ function App() {
   const [mode, theme] = useState(localStorage.theme ?? "system");
   const [candidates, inbox] = useState<Candidate[]>([]),
     [events, progress] = useState<Record<string, Progress>>({});
+  const [meter] = useState(() => new DownloadRates());
+  const [rates, setRates] = useState<Record<string, string>>({});
+  const downloading = Object.values(events).some(
+    (p) => p.stage === "Downloading",
+  );
+  useEffect(() => {
+    if (!downloading) {
+      setRates({});
+      return;
+    }
+    const timer = setInterval(
+      () => setRates(meter.sample(performance.now())),
+      500,
+    );
+    return () => clearInterval(timer);
+  }, [downloading, meter]);
   const [drawer, select] = useState(""),
     [edit, modal] = useState<Edit>();
   const lock = useRef(false);
@@ -295,7 +313,10 @@ function App() {
     });
     const unsubscribe = listen<Progress>(
       "oneup://update-progress",
-      ({ payload: p }) => progress((old) => ({ ...old, [p.id]: p })),
+      ({ payload: p }) => {
+        meter.observe(p, performance.now());
+        progress((old) => ({ ...old, [p.id]: p }));
+      },
     ).catch((err) => {
       warn(true);
       say("无法接收更新进度 · " + String(err), true);
@@ -459,11 +480,13 @@ function App() {
       confirmRows([]);
       select("");
       if (ids.length) await api.verify(ids);
-      const apply = (items: Progress[]) =>
+      const apply = (items: Progress[]) => {
+        for (const item of items) meter.observe(item, performance.now());
         progress((old) => ({
           ...old,
           ...Object.fromEntries(items.map((e) => [e.id, e])),
         }));
+      };
       apply(targets.map(({ id }) => ({ id, stage: "Queued" })));
       try {
         const results = await api.start(targets);
@@ -542,6 +565,14 @@ function App() {
           })}
         </nav>
         <footer>
+          <div className="install-pref" title="安装偏好，仅适用于安装程序">
+            安装方式 ·{" "}
+            <strong>
+              {data.settings.installer_mode === "Silent"
+                ? "静默安装"
+                : "弹出向导"}
+            </strong>
+          </div>
           <div className="theme">
             {[Monitor, Sun, Moon].map((Icon, i) => {
               const value = ["system", "light", "dark"][i];
@@ -839,20 +870,16 @@ function App() {
                                 ? "（上次）"
                                 : ""}
                             </code>
-                            <ArrowRight size={13} />
-                            <code className={ready(r) ? "accent" : ""}>
-                              {t.latest ?? "—"}
-                            </code>
+                            {ready(r) && (
+                              <>
+                                <ArrowRight size={13} />
+                                <code className="accent">{t.latest}</code>
+                              </>
+                            )}
                           </div>
                           <small>{modes[b.mode]}</small>
                         </div>
-                        <Status
-                          interactive={
-                            data.settings.installer_mode === "Interactive"
-                          }
-                          row={r}
-                          event={event}
-                        />
+                        <Status speed={rates[b.id]} row={r} event={event} />
                         <div className="actions">
                           {!b.verified ? (
                             <>

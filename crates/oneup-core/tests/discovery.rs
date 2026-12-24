@@ -166,6 +166,8 @@ async fn sponsor_only_and_same_name_conflict_require_owner_and_asset() {
         let r = inspect(app, &rules, Some(&mock)).await;
         assert_eq!(r.repository.as_deref(), Some(RIGHT));
         assert_eq!(r.status, Status::Current);
+        assert_eq!(r.local.as_ref().unwrap().normalized, "1.1.4");
+        assert_eq!(r.latest.as_deref(), Some("v1.1.4"));
         assert_eq!(r.confidence, Confidence::High);
         assert_eq!(
             r.matched_asset.as_deref(),
