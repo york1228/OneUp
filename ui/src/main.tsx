@@ -1,6 +1,11 @@
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { version } from "../package.json";
-import { createRoot } from "react-dom/client";
 import { listen } from "@tauri-apps/api/event";
 import { isTauri } from "@tauri-apps/api/core";
 import {
@@ -46,12 +51,12 @@ import {
 } from "./state";
 import { ReleaseBody, Details, Editor, Overlay } from "./overlays";
 import { SettingsPage } from "./settings";
+import { InstallModePicker } from "./InstallModePicker";
 import { WelcomeArt } from "./welcome";
 import { highlights, shouldShowNotes } from "./releaseNotes";
 import type { SelfUpdate } from "./api";
 import { enqueue, countdown, type Toast } from "./toast";
 import { DownloadRates } from "./speed";
-import "./style.css";
 
 const empty: Bootstrap = {
   apps: [],
@@ -67,6 +72,7 @@ const empty: Bootstrap = {
   token_saved: false,
 };
 const icons = [CloudDownload, Settings2];
+const themes = ["system", "light", "dark"] as const;
 function ToastItem({
   item,
   dismiss,
@@ -197,7 +203,7 @@ function Tile({ name, src }: { name: string; src?: string | null }) {
   );
 }
 type Edit = { id?: string; initial?: Partial<Binding> };
-function App() {
+export function App() {
   const [data, set] = useState(empty),
     [page, go] = useState(0),
     [query, search] = useState(""),
@@ -246,7 +252,10 @@ function App() {
     [time, checked] = useState(""),
     [pending, confirmRows] = useState<Row[]>([]),
     [unmatchedQuery, searchUnmatched] = useState("");
-  const [mode, theme] = useState(localStorage.theme ?? "system");
+  const [mode, theme] = useState<(typeof themes)[number]>(() => {
+    const saved = localStorage.getItem("theme");
+    return saved === "dark" || saved === "light" ? saved : "system";
+  });
   const [candidates, inbox] = useState<Candidate[]>([]),
     [events, progress] = useState<Record<string, Progress>>({});
   const [meter] = useState(() => new DownloadRates());
@@ -327,16 +336,27 @@ function App() {
       void unsubscribe.then((stop) => stop());
     };
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const dark = matchMedia("(prefers-color-scheme: dark)");
+    let revision = 0;
     const apply = () => {
-      document.documentElement.dataset.theme =
+      const request = ++revision;
+      const resolved =
         mode === "system" ? (dark.matches ? "dark" : "light") : mode;
+      document.documentElement.dataset.theme = resolved;
+      // On return to system mode WebView2 may briefly report the old override.
+      void api.windowTheme(resolved, mode === "system").then((native) => {
+        if (request === revision && native && native !== resolved)
+          document.documentElement.dataset.theme = native;
+      });
     };
     apply();
-    localStorage.theme = mode;
-    dark.addEventListener("change", apply);
-    return () => dark.removeEventListener("change", apply);
+    localStorage.setItem("theme", mode);
+    if (mode === "system") dark.addEventListener("change", apply);
+    return () => {
+      revision++;
+      dark.removeEventListener("change", apply);
+    };
   }, [mode]);
   const apps = data.apps;
   const updates = apps.filter(ready);
@@ -382,6 +402,22 @@ function App() {
   };
   const current = apps.find((r) => r.binding.id === drawer);
   const disabled = !!busy;
+  const setInstallerMode = (
+    installer_mode: Bootstrap["settings"]["installer_mode"],
+  ) => {
+    const previous = data.settings;
+    if (installer_mode === previous.installer_mode) return;
+    void run("保存设置", async () => {
+      const settings = { ...previous, installer_mode };
+      set((old) => ({ ...old, settings }));
+      try {
+        await api.settings(settings);
+      } catch {
+        set((old) => ({ ...old, settings: previous }));
+        say("安装方式未能保存，请重试", true);
+      }
+    });
+  };
   const unmatched = candidates.filter(({ report: r }) =>
     [r.app.name, r.app.executable]
       .join(" ")
@@ -565,17 +601,14 @@ function App() {
           })}
         </nav>
         <footer>
-          <div className="install-pref" title="安装偏好，仅适用于安装程序">
-            安装方式 ·{" "}
-            <strong>
-              {data.settings.installer_mode === "Silent"
-                ? "静默安装"
-                : "弹出向导"}
-            </strong>
-          </div>
+          <InstallModePicker
+            value={data.settings.installer_mode}
+            disabled={disabled || !loaded}
+            onChange={setInstallerMode}
+          />
           <div className="theme">
             {[Monitor, Sun, Moon].map((Icon, i) => {
-              const value = ["system", "light", "dark"][i];
+              const value = themes[i];
               const name = ["跟随系统", "浅色", "深色"][i];
               return (
                 <button
@@ -1011,6 +1044,7 @@ function App() {
         ) : (
           <SettingsPage
             checkSelf={checkSelf}
+            setInstallerMode={setInstallerMode}
             showNotes={() => showNotes(true)}
             {...{ data, run, rate, refresh, disabled }}
             onImport={() => {
@@ -1212,4 +1246,3 @@ function App() {
     </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);

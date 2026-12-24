@@ -1,7 +1,7 @@
 {
   "name": "oneup-ui",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "GPL-3.0-only",
   "repository": "https://github.com/york1228/OneUp",
   "type": "module",
@@ -24,14 +24,15 @@
     "remark-gfm": "^4"
   },
   "devDependencies": {
+    "@tailwindcss/vite": "^4",
     "@tauri-apps/cli": "^2",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^5",
-    "typescript": "^5.9",
-    "vite": "^7",
-    "@tailwindcss/vite": "^4",
+    "jsdom": "^31.3.0",
+    "prettier": "^3",
     "tailwindcss": "^4",
-    "prettier": "^3"
+    "typescript": "^5.9",
+    "vite": "^7"
   }
 }

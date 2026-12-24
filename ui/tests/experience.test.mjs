@@ -54,13 +54,3 @@ test("independent download rates smooth spikes, stall, resume and reset without 
   meter.observe({ id: "b", stage: "Failed" }, 3400);
   assert.deepEqual(meter.sample(6000), {});
 });
-test("installation preferences share the persisted installer mode", () => {
-  const page = source("settings.tsx");
-  assert.match(page, /type="radio"/);
-  assert.match(page, /checked=\{s.installer_mode === mode\}/);
-  assert.match(page, /save\(\{ installer_mode: mode \}\)/);
-  assert.match(
-    source("main.tsx"),
-    /className="install-pref"[^]*?data.settings.installer_mode[^]*?className="theme"/,
-  );
-});

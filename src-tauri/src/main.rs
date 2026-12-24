@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "windows")]
+mod window_theme;
+
 use anyhow::{Result, ensure};
 use oneup_core::{
     InstallMode,
@@ -22,6 +25,23 @@ use tauri_plugin_opener::OpenerExt;
 
 type Ipc<T> = std::result::Result<T, String>;
 type UpdateLock = tokio::sync::Mutex<()>;
+
+#[tauri::command]
+fn set_window_theme(
+    window: tauri::WebviewWindow,
+    theme: tauri::Theme,
+    system: bool,
+) -> tauri::Theme {
+    #[cfg(target_os = "windows")]
+    {
+        window_theme::apply(&window, (!system).then_some(theme), theme)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (window, system);
+        theme
+    }
+}
 
 async fn execute(d: Desktop, app: AppHandle, targets: Vec<Target>) -> Result<Vec<Progress>> {
     let lock = app.state::<UpdateLock>();
@@ -191,10 +211,16 @@ fn main() {
                 }
             });
             app.manage(d);
-            let window =
+            let builder =
                 tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
-                    .data_directory(webview)
-                    .build()?;
+                    .data_directory(webview);
+            #[cfg(target_os = "windows")]
+            let builder = builder.visible(false).on_page_load(|window, payload| {
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Finished) {
+                    window_theme::show_on_startup(window);
+                }
+            });
+            let window = builder.build()?;
             if let Some(icon) = app.default_window_icon() {
                 window.set_icon(icon.clone())?;
             }
@@ -205,6 +231,7 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            set_window_theme,
             get_bootstrap_state,
             list_managed_apps,
             get_app_detail,

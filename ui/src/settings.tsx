@@ -26,6 +26,7 @@ import {
 
 import { size } from "./state";
 type Props = {
+  setInstallerMode: (mode: Settings["installer_mode"]) => void;
   checkSelf: () => void;
   showNotes: () => void;
   data: Bootstrap;
@@ -159,6 +160,7 @@ function CacheCard({
   );
 }
 export function SettingsPage({
+  setInstallerMode,
   checkSelf,
   showNotes,
   data,
@@ -196,7 +198,7 @@ export function SettingsPage({
                 name="installer_mode"
                 value={mode}
                 checked={s.installer_mode === mode}
-                onChange={() => save({ installer_mode: mode })}
+                onChange={() => setInstallerMode(mode)}
               />
               <span>
                 <strong>

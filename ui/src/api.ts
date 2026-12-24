@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open, save, confirm } from "@tauri-apps/plugin-dialog";
 
@@ -145,6 +145,13 @@ export type SelfUpdate = {
   checksum_url: string | null;
 };
 export const api = {
+  windowTheme: async (theme: "light" | "dark", system: boolean) => {
+    if (!isTauri()) return;
+    // Native decoration is best-effort, even if a window is closing.
+    return invoke<"light" | "dark">("set_window_theme", { theme, system }).catch(
+      () => undefined,
+    );
+  },
   icon: (id: string) => invoke<string | null>("get_app_icon", { id }),
   checkSelf: () => invoke<SelfUpdate>("check_self_update"),
   installSelf: (version: string) =>

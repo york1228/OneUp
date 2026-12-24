@@ -71,13 +71,13 @@ test("notifications combine confirmations, replace duplicates and cap stack", ()
   );
 });
 test("release highlights match the GitHub notes and skip empty onboarding or acknowledged versions", () => {
-  const version = "0.1.4";
+  const { version } = JSON.parse(read("../package.json"));
   assert.equal(shouldShowNotes(null, version, 0), false);
   assert.equal(shouldShowNotes("0.1.2", version, 0), true);
   assert.equal(shouldShowNotes(undefined, version, 1), true);
   assert.equal(shouldShowNotes(version, version, 1), false);
   assert.deepEqual(
-    read("../../docs/releases/v0.1.4.md")
+    read(`../../docs/releases/v${version}.md`)
       .split(/\r?\n/)
       .filter((line) => line.startsWith("- "))
       .map((line) => line.slice(2)),
