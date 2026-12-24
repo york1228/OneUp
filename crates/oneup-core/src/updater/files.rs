@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::{ProgramFile, RollbackRecord};
 use glob::Pattern;
 use std::{
     collections::HashSet,
@@ -8,7 +9,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-fn regular(path: &Path) -> Result<bool> {
+pub(super) fn regular(path: &Path) -> Result<bool> {
     let m = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         other => other?,
@@ -26,7 +27,7 @@ fn regular(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn safe_name(path: &Path) -> Result<()> {
+pub(super) fn safe_name(path: &Path) -> Result<()> {
     ensure!(
         path.file_name().is_some() && path.components().all(|c| matches!(c, Component::Normal(_))),
         "Unsafe archive path"
@@ -122,26 +123,8 @@ fn unpack(package: &Path, asset: &str, app: &ManagedApp) -> Result<Staged> {
                 *path = path.strip_prefix(&root)?.into();
             }
         }
-        let patterns = [
-            "portable.ini",
-            "*.ini",
-            "config",
-            "data",
-            "userdata",
-            "settings.json",
-        ]
-        .into_iter()
-        .chain(app.preserve_patterns.iter().map(String::as_str))
-        .map(|s| Pattern::new(&s.replace('\\', "/").trim_end_matches('/').to_lowercase()))
-        .collect::<Result<Vec<_>, _>>()?;
-        files.retain(|(path, _)| {
-            !path.ancestors().any(|p| {
-                let s = p.to_string_lossy().replace('\\', "/").to_lowercase();
-                patterns.iter().any(|pattern| {
-                    pattern.matches(&s) || pattern.matches(s.rsplit('/').next().unwrap())
-                })
-            })
-        });
+        let patterns = protected(app)?;
+        files.retain(|(path, _)| !preserved(path, &patterns));
         ensure!(
             files
                 .iter()
@@ -163,6 +146,37 @@ fn unpack(package: &Path, asset: &str, app: &ManagedApp) -> Result<Staged> {
         }
     }
     Ok(files)
+}
+
+fn protected(app: &ManagedApp) -> Result<Vec<Pattern>> {
+    Ok([
+        "portable.ini",
+        "*.ini",
+        "config",
+        "data",
+        "userdata",
+        "user data",
+        "logs",
+        "*.log",
+        "preferences.json",
+        "config.json",
+        ".config",
+        ".oneup-cache",
+        "settings.json",
+    ]
+    .into_iter()
+    .chain(app.preserve_patterns.iter().map(String::as_str))
+    .map(|s| Pattern::new(&s.replace('\\', "/").trim_end_matches('/').to_lowercase()))
+    .collect::<Result<Vec<_>, _>>()?)
+}
+
+fn preserved(path: &Path, patterns: &[Pattern]) -> bool {
+    path.ancestors().any(|p| {
+        let s = p.to_string_lossy().replace('\\', "/").to_lowercase();
+        patterns
+            .iter()
+            .any(|pattern| pattern.matches(&s) || pattern.matches(s.rsplit('/').next().unwrap()))
+    })
 }
 
 struct Transaction {
@@ -193,20 +207,7 @@ impl Transaction {
                 }
             }
             let dest = root.join(rel);
-            let old = if regular(&dest)? {
-                ensure!(dest.is_file(), "Refusing to replace directory");
-                let backup = self
-                    .backup
-                    .as_ref()
-                    .unwrap()
-                    .path()
-                    .join(self.changes.len().to_string());
-                fs::rename(&dest, &backup)?;
-                Some(backup)
-            } else {
-                None
-            };
-            self.changes.push((dest.clone(), old));
+            self.displace(&dest)?;
             let mut out = File::create_new(&dest)?;
             io::copy(&mut File::open(staged)?, &mut out)?;
             out.sync_all()?;
@@ -216,6 +217,37 @@ impl Transaction {
                 out.set_permissions(fs::Permissions::from_mode(0o755))?;
             }
         }
+        Ok(())
+    }
+    fn displace(&mut self, dest: &Path) -> Result<()> {
+        let old = if regular(dest)? {
+            ensure!(dest.is_file(), "Refusing to replace directory");
+            let backup = self
+                .backup
+                .as_ref()
+                .unwrap()
+                .path()
+                .join(self.changes.len().to_string());
+            fs::rename(dest, &backup)?;
+            Some(backup)
+        } else {
+            None
+        };
+        self.changes.push((dest.to_owned(), old));
+        Ok(())
+    }
+    fn restore_cli(&mut self, dest: &Path, source: &Path, hash: &str) -> Result<()> {
+        let guard = self.backup.as_ref().unwrap().path();
+        let backup = guard.join("current.exe");
+        let staged = guard.join("restore.exe");
+        fs::copy(dest, &backup)?;
+        fs::copy(source, &staged)?;
+        ensure!(
+            rollback::sha256(&staged)? == hash,
+            "备份校验失败，请重新检查更新"
+        );
+        fs::rename(&staged, dest).context("请先关闭正在使用此程序的窗口，再重试")?;
+        self.changes.push((dest.to_owned(), Some(backup)));
         Ok(())
     }
     fn rollback(&mut self) -> Result<()> {
@@ -242,7 +274,7 @@ impl Transaction {
         }
         if !errors.is_empty() {
             bail!(
-                "Rollback incomplete, recover from {}: {errors:?}",
+                "自动恢复未完成，请保留备份目录 {}：{errors:?}",
                 backup.keep().display()
             )
         }
@@ -279,11 +311,33 @@ impl UpdaterStrategy for FileStrategy {
         let running = false;
         emit(Event::BackingUp);
         let mut tx = Transaction::new(&a.install_path)?;
-        emit(Event::Installing);
         let result = async {
+            let mut record = RollbackRecord::pending(a, p, package)?;
+            // Unpack has already excluded protected files. Limit undo to this
+            // write set, even when a portable app shares its directory.
+            let snapshot = package.with_file_name("snapshot");
+            fs::create_dir(&snapshot)?;
+            for (path, _) in &staged {
+                let source = a.install_path.join(path);
+                let sha256 = if regular(&source)? {
+                    ensure!(source.is_file(), "无法备份程序文件");
+                    let dest = snapshot.join(path);
+                    fs::create_dir_all(dest.parent().unwrap())?;
+                    fs::copy(&source, &dest)?;
+                    Some(rollback::sha256(&dest)?)
+                } else {
+                    None
+                };
+                record.files.push(ProgramFile {
+                    path: path.clone(),
+                    sha256,
+                });
+            }
+            emit(Event::Installing);
             tx.replace(&a.install_path, staged)?;
             emit(Event::VerifyingInstall);
-            verify(a, p).await
+            verify(a, p).await?;
+            record.publish(engine.store, package)
         }
         .await;
         if let Err(e) = result {
@@ -296,22 +350,132 @@ impl UpdaterStrategy for FileStrategy {
             message.push_str(&format!(", backup cleanup failed: {e}"));
         }
         if running && engine.relaunch {
-            let mut cmd = Command::new(&a.executable);
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                cmd.creation_flags(0x00000008 | 0x00000200);
-            }
-            if let Err(e) = cmd
-                .current_dir(&a.install_path)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                message.push_str(&format!(", relaunch failed: {e}"));
-            }
+            relaunch(a, &mut message);
         }
         Ok(message)
     }
+}
+
+fn relaunch(a: &ManagedApp, message: &mut String) {
+    let mut cmd = Command::new(&a.executable);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x00000008 | 0x00000200);
+    }
+    if let Err(e) = cmd
+        .current_dir(&a.install_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        message.push_str(&format!(", relaunch failed: {e}"));
+    }
+}
+
+pub(super) async fn restore(
+    engine: &Engine<'_>,
+    a: &ManagedApp,
+    record: &RollbackRecord,
+    emit: &Progress<'_>,
+) -> Result<()> {
+    let cli = a.mode == InstallMode::SingleBinaryCli;
+    let patterns = protected(a)?;
+    let root = &a.install_path;
+    ensure!(
+        cache::directory(root, false)? && regular(&a.executable)?,
+        "程序路径无效"
+    );
+    emit(Event::VerifyingChecksum);
+    let mut restore = Staged::new();
+    let mut additions = vec![];
+    for item in &record.files {
+        if !cli && preserved(&item.path, &patterns) {
+            continue;
+        }
+        let dest = root.join(&item.path);
+        cache::directory(dest.parent().unwrap(), false)?;
+        regular(&dest)?;
+        if let Some(hash) = &item.sha256 {
+            let source = record.payload().join(&item.path);
+            ensure!(
+                rollback::sha256(&source)? == *hash,
+                "回退备份校验失败，未更改程序"
+            );
+            restore.push((item.path.clone(), source));
+        } else {
+            additions.push(dest);
+        }
+    }
+    ensure!(
+        restore.iter().any(|(rel, _)| root
+            .join(rel)
+            .as_os_str()
+            .eq_ignore_ascii_case(a.executable.as_os_str())),
+        "找不到可恢复的旧版程序"
+    );
+    // A stale confirmation must not close a portable app that has since
+    // updated itself. CLI probing must wait until the target is idle.
+    #[cfg(windows)]
+    if cli {
+        windows::check_idle(&a.executable)?;
+    }
+    verify_version(a, &record.to_version)
+        .await
+        .context("当前版本已改变或无法确认，请重新检查更新")?;
+    #[cfg(windows)]
+    let running = !cli
+        && windows::stop(a, engine.close_timeout, emit)
+            .await
+            .context("请先关闭软件，再重试回退")?;
+    #[cfg(not(windows))]
+    let running = false;
+    emit(Event::BackingUp);
+    let mut tx = Transaction::new(root)?;
+    let result = async {
+        emit(Event::Installing);
+        if cli {
+            ensure!(record.files.len() == 1, "命令行程序备份无效");
+            tx.restore_cli(
+                &a.executable,
+                &restore[0].1,
+                record.files[0].sha256.as_ref().unwrap(),
+            )?;
+        } else {
+            for path in additions {
+                if regular(&path)? {
+                    tx.displace(&path)?;
+                }
+            }
+            tx.replace(root, restore)?;
+            for item in &record.files {
+                if let Some(hash) = &item.sha256
+                    && !preserved(&item.path, &patterns)
+                {
+                    ensure!(
+                        rollback::sha256(&root.join(&item.path))? == *hash,
+                        "恢复的文件校验失败"
+                    );
+                }
+            }
+        }
+        emit(Event::VerifyingInstall);
+        let actual = verify_version(a, &record.from_version).await?;
+        emit(Event::CleaningUp);
+        record.complete(engine.store, &actual)
+    }
+    .await;
+    if let Err(e) = result {
+        tx.rollback()?;
+        if running && engine.relaunch {
+            relaunch(a, &mut String::new());
+        }
+        return Err(e.context("回退失败，已恢复到回退前的版本"));
+    }
+    drop(tx.backup.take());
+    if running && engine.relaunch {
+        relaunch(a, &mut String::new());
+    }
+    Ok(())
 }

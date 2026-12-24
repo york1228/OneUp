@@ -1,4 +1,6 @@
+mod rollback;
 mod secrets;
+pub(crate) use rollback::*;
 pub use secrets::*;
 
 use crate::{InstallMode, scanner::App, source::valid_repo};

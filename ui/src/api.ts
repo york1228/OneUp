@@ -56,6 +56,7 @@ export type Row = {
 export type Candidate = { report: Report };
 export type Detail = {
   row: Row;
+  rollback: RollbackInfo | null;
   history: {
     from_version: string | null;
     to_version: string;
@@ -66,6 +67,16 @@ export type Detail = {
     finished_at: number;
   }[];
 };
+export type RollbackInfo = {
+  from_version: string;
+  expires_at: number;
+  generation: string;
+};
+export type RollbackResult =
+  | { status: "Completed"; version: string }
+  | { status: "ConfirmUninstall"; installer: string; confirmation: string }
+  | { status: "Interrupted"; installer: string; reason: string };
+export type RollbackUsage = { app_count: number; size_bytes: number };
 export type Quota = { remaining: number | null; limit: number | null };
 export type CacheStatus = {
   path: string;
@@ -159,6 +170,10 @@ export const api = {
   boot: () => invoke<Bootstrap>("get_bootstrap_state"),
   list: () => invoke<Row[]>("list_managed_apps"),
   detail: (id: string) => invoke<Detail>("get_app_detail", { id }),
+  rollback: (id: string, generation: string, confirmation: string | null) =>
+    invoke<RollbackResult>("start_rollback", { id, generation, confirmation }),
+  rollbackUsage: () => invoke<RollbackUsage>("rollback_usage"),
+  clearRollbacks: () => invoke<void>("clear_rollback_backups"),
   scan: () => invoke<Response<Candidate>>("scan_local_apps"),
   verify: (ids: string[]) => invoke<void>("verify_apps", { ids }),
   ignore: (path: string, restore = false) =>
@@ -191,7 +206,7 @@ export const api = {
       "clean_download_cache_now",
     ),
   openCache: () => invoke<void>("open_download_cache_dir"),
-  explorer: (location: "install" | "data" | "logs", id?: string) =>
+  explorer: (location: "install" | "data" | "logs" | "rollback", id?: string) =>
     invoke<void>("open_path_in_explorer", { location, id: id ?? null }),
   pick: (directory: boolean) =>
     open({

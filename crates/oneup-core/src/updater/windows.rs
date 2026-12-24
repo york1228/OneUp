@@ -27,7 +27,19 @@ fn owned(raw: HANDLE) -> Result<OwnedHandle> {
 pub(super) fn elevated(plan: &InstallerPlan) -> Result<u32> {
     let wide = |s: &OsStr| s.encode_wide().chain([0]).collect::<Vec<_>>();
     let file = wide(plan.path.as_os_str());
-    let args = wide(OsStr::new(&plan.args.join(" ")));
+    let args = plan
+        .args
+        .iter()
+        .map(|arg| {
+            if arg.contains(char::is_whitespace) {
+                format!("\"{arg}\"")
+            } else {
+                arg.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    let args = wide(OsStr::new(&args));
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC,
@@ -94,6 +106,17 @@ fn running(root: &Path) -> Result<Vec<u32>> {
         }
     }
     Ok(pids)
+}
+pub(super) fn check_idle(exe: &Path) -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    let hint = "程序正在使用中，请先关闭后重试";
+    ensure!(running(exe)?.is_empty(), hint);
+    File::options()
+        .read(true)
+        .share_mode(0)
+        .open(exe)
+        .context(hint)?;
+    Ok(())
 }
 unsafe extern "system" fn close(hwnd: HWND, param: LPARAM) -> i32 {
     // EnumWindows calls synchronously with the borrowed list below.

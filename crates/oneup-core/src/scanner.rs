@@ -59,6 +59,7 @@ impl Default for ScanOptions {
 }
 
 struct Record {
+    uninstall: Option<String>,
     name: String,
     dir: PathBuf,
     icon: Option<PathBuf>,
@@ -109,6 +110,7 @@ fn registry() -> Vec<Record> {
                     .filter_map(|k| Some((k.into(), get(k)?)))
                     .collect();
                 records.push(Record {
+                    uninstall: get("UninstallString"),
                     name,
                     dir,
                     icon,
@@ -124,6 +126,24 @@ fn registry() -> Vec<Record> {
 #[cfg(not(windows))]
 fn registry() -> Vec<Record> {
     vec![]
+}
+
+/// Match the actual installation and hive. A similar display name alone must
+/// never be allowed to select an uninstaller.
+pub(crate) fn uninstall_command(app: &crate::storage::ManagedApp) -> Option<String> {
+    let same = |p: &Path, q: &Path| {
+        p.components()
+            .map(|c| c.as_os_str().to_ascii_lowercase())
+            .eq(q.components().map(|c| c.as_os_str().to_ascii_lowercase()))
+    };
+    let mut records = registry().into_iter().filter(|r| {
+        r.mode == app.mode
+            && same(&r.dir, &app.install_path)
+            && (r.icon.as_ref().is_some_and(|p| same(p, &app.executable))
+                || key(&r.name) == key(&app.name))
+    });
+    let command = records.next()?.uninstall?;
+    records.next().is_none().then_some(command)
 }
 
 fn label(p: &Path) -> &str {

@@ -25,6 +25,7 @@ import {
 } from "./api";
 import { reason } from "./state";
 import { evidence, modes, stages, statuses } from "./zh";
+import { RollbackButton, RollbackDialog } from "./rollback";
 
 type Common = {
   onClose: () => void;
@@ -263,6 +264,7 @@ export function Details({
   onSave,
   onEdit,
   onUpdate,
+  onRollback,
   onRemove,
   disabled,
   run,
@@ -274,11 +276,14 @@ export function Details({
   onCheck: () => void;
   onEdit: () => void;
   onUpdate: () => void;
+  onRollback: () => Promise<void>;
   onRemove: () => void;
 }) {
   const { binding: b, report: r, notes } = row;
   const [pattern, set] = useState(b.asset_pattern ?? "");
   const [history, logs] = useState<Detail["history"]>([]);
+  const [backup, setBackup] = useState<Detail["rollback"]>(null);
+  const [undo, setUndo] = useState<Detail["rollback"]>(null);
   const [failure, fail] = useState("");
   useEffect(() => {
     if (disabled) return;
@@ -286,7 +291,10 @@ export function Details({
     api
       .detail(b.id)
       .then((d) => {
-        if (!canceled) logs(d.history);
+        if (!canceled) {
+          logs(d.history);
+          setBackup(d.rollback);
+        }
       })
       .catch((e) => fail(String(e)));
     return () => {
@@ -296,6 +304,25 @@ export function Details({
   const open = (href: string) => run("打开链接", () => api.external(href));
   const repo = "https://github.com/" + b.repository;
   const patch = (x: Partial<Binding>) => onSave({ ...fields(row), ...x });
+  if (undo)
+    return (
+      <Overlay
+        title={"回退 " + b.name}
+        onClose={() => {
+          if (!disabled) setUndo(null);
+        }}
+      >
+        <RollbackDialog
+          info={undo}
+          {...{ row, run, disabled }}
+          onRollback={async () => {
+            setBackup(null);
+            await onRollback();
+          }}
+          close={() => setUndo(null)}
+        />
+      </Overlay>
+    );
   return (
     <Overlay drawer icon={icon} title={b.name} onClose={onClose}>
       <div className="drawerbody">
@@ -318,6 +345,11 @@ export function Details({
             <RefreshCw />
             检查更新
           </button>
+          <RollbackButton
+            info={backup}
+            disabled={disabled}
+            onSelect={setUndo}
+          />
           <button
             disabled={disabled}
             onClick={() => run("打开目录", () => api.explorer("install", b.id))}

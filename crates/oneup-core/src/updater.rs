@@ -3,6 +3,7 @@ pub use cache::sweep;
 mod download;
 mod files;
 mod installer;
+pub mod rollback;
 pub mod self_update;
 #[cfg(windows)]
 mod windows;
@@ -128,7 +129,7 @@ pub fn plan(a: &ManagedApp, r: &Release) -> Result<UpdatePlan> {
             InstallMode::SingleBinaryCli => [".zip", ".tar.gz", ".exe"]
                 .iter()
                 .any(|s| lower.ends_with(s)),
-            _ => lower.ends_with(".exe"),
+            _ => lower.ends_with(".exe") || lower.ends_with(".msi"),
         },
         "Unsupported package type"
     );
@@ -205,6 +206,7 @@ impl<'a> Engine<'a> {
     ) -> Result<ChecksumStatus> {
         ensure!(a.verified, "请先核对并确认软件的 GitHub 仓库");
         let _guard = lock(self.paths)?;
+        rollback::expire(self.store)?;
         let mut current = a.clone();
         if let Some(v) = version::detect(&a.as_app()).await {
             current.last_known_version = Some(v.normalized);
@@ -319,6 +321,10 @@ pub trait UpdaterStrategy: Send + Sync {
 }
 
 async fn verify(a: &ManagedApp, p: &UpdatePlan) -> Result<()> {
+    verify_version(a, &p.to_version).await.map(|_| ())
+}
+
+async fn verify_version(a: &ManagedApp, expected: &str) -> Result<String> {
     ensure!(a.executable.is_file(), "Missing executable");
     let actual = if a.mode == InstallMode::SingleBinaryCli {
         version::cli_version(&a.executable).await
@@ -326,8 +332,8 @@ async fn verify(a: &ManagedApp, p: &UpdatePlan) -> Result<()> {
         version::detect(&a.as_app()).await.map(|v| v.normalized)
     }
     .context("Unable to verify installed version")?;
-    if normalize(&actual) != normalize(&p.to_version) {
-        bail!("Expected {}, found {actual}", p.to_version)
+    if normalize(&actual) != normalize(expected) {
+        bail!("Expected {expected}, found {actual}")
     }
-    Ok(())
+    Ok(actual)
 }

@@ -34,6 +34,7 @@ pub struct Row {
 pub struct Details {
     pub row: Row,
     pub history: Vec<History>,
+    pub rollback: Option<updater::rollback::Info>,
 }
 #[derive(Serialize)]
 pub struct Bootstrap {
@@ -209,9 +210,15 @@ impl Desktop {
             .filter(|h| h.app_id == id)
             .take(8)
             .collect();
-        Ok(Details { row, history })
+        let rollback = updater::rollback::available(&self.store, &row.binding)?;
+        Ok(Details {
+            row,
+            history,
+            rollback,
+        })
     }
     pub async fn check(&self, id: Option<String>) -> Result<Response<Row>> {
+        updater::rollback::cleanup(&self.paths, &self.store, false)?;
         let client = self.github()?;
         let mut items = vec![];
         let targets = match id {
@@ -459,6 +466,7 @@ impl Desktop {
         targets: Vec<Target>,
         emit: impl Fn(Progress) + Send + Sync,
     ) -> Result<Vec<Progress>> {
+        updater::rollback::cleanup(&self.paths, &self.store, false)?;
         let setup = self.github().and_then(|client| {
             Engine::new(&self.paths, &self.store, &NativeLauncher).map(|engine| (client, engine))
         });

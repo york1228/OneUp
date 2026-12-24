@@ -19,12 +19,14 @@ import {
   api,
   type Bootstrap,
   type CacheStatus,
+  type RollbackUsage,
   type Quota,
   type Run,
   type Settings,
 } from "./api";
 
 import { size } from "./state";
+import { BackupStorage, clearBackups } from "./rollback";
 type Props = {
   setInstallerMode: (mode: Settings["installer_mode"]) => void;
   checkSelf: () => void;
@@ -43,8 +45,28 @@ function CacheCard({
   disabled,
 }: Pick<Props, "run" | "refresh" | "data" | "disabled">) {
   const [status, show] = useState<CacheStatus>();
+  const [backups, showBackups] = useState<RollbackUsage>();
+  const [backupIssue, setBackupIssue] = useState(false);
   const [issue, fail] = useState("");
   const { download_cache_dir: dir, auto_clean_downloads: auto } = data.settings;
+  useEffect(() => {
+    if (disabled) return;
+    let stale = false;
+    api
+      .rollbackUsage()
+      .then((usage) => {
+        if (!stale) {
+          showBackups(usage);
+          setBackupIssue(false);
+        }
+      })
+      .catch(() => {
+        if (!stale) setBackupIssue(true);
+      });
+    return () => {
+      stale = true;
+    };
+  }, [dir, disabled]);
   useEffect(() => {
     let done = false;
     let timer: number;
@@ -156,6 +178,16 @@ function CacheCard({
         只清理当前目录内 .oneup-cache 中的 OneUp
         下载文件。更改目录不会移动原有文件。
       </small>
+      {backupIssue ? (
+        <p className="danger">无法读取回退备份，请检查原缓存目录是否可用。</p>
+      ) : (
+        backups && (
+          <BackupStorage
+            usage={backups}
+            clear={() => run("清空回退备份", () => clearBackups(showBackups))}
+          />
+        )
+      )}
     </section>
   );
 }

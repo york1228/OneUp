@@ -1,5 +1,5 @@
-//! The selected folder belongs to the user. Only job-UUID and saved directories
-//! under its .oneup-cache child are managed by OneUp.
+//! Ordinary cleanup only visits job-UUID and saved. Rollback backups and
+//! recovery installers have a separate lifetime.
 use super::{AppPaths, StateStore, lock};
 use crate::storage::Settings;
 use anyhow::{Context, Result, ensure};
@@ -51,7 +51,7 @@ fn linked(m: &fs::Metadata) -> bool {
     m.is_symlink()
 }
 
-fn directory(path: &Path, create: bool) -> Result<bool> {
+pub(super) fn directory(path: &Path, create: bool) -> Result<bool> {
     // Inspect existing ancestors before creating anything. Never follow a
     // user-provided junction, including one replacing the cache root.
     for dir in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -212,6 +212,7 @@ pub fn clean(paths: &AppPaths, store: &StateStore) -> Result<CleanResult> {
 }
 pub fn sweep(paths: &AppPaths, store: &StateStore) -> Result<usize> {
     let _guard = lock(paths)?;
+    super::rollback::expire(store)?;
     Ok(visit(paths, &store.settings()?, true, false)?.jobs)
 }
 
@@ -245,6 +246,8 @@ pub(super) fn retain(
         "tar.gz"
     } else if asset.to_ascii_lowercase().ends_with(".zip") {
         "zip"
+    } else if asset.to_ascii_lowercase().ends_with(".msi") {
+        "msi"
     } else {
         "exe"
     };

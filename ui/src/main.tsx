@@ -1132,6 +1132,14 @@ export function App() {
           onEdit={() => editRow(drawer)}
           onCheck={() => check(drawer)}
           onUpdate={() => update([current])}
+          onRollback={async () => {
+            progress((old) =>
+              Object.fromEntries(
+                Object.entries(old).filter(([id]) => id !== drawer),
+              ),
+            );
+            await refresh();
+          }}
           onSave={(b) => run("保存", () => bind(b, drawer))}
           onRemove={() =>
             run("移除", async () => {

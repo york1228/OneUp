@@ -16,3 +16,11 @@ CREATE TABLE IF NOT EXISTS update_history (
     started_at INTEGER NOT NULL, finished_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS history_by_app ON update_history(app_id, id DESC);
+-- Only verified updates are published. Pending snapshots live in the update job.
+CREATE TABLE IF NOT EXISTS rollback_records (
+    app_id TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    state TEXT NOT NULL CHECK (state = 'ready'),
+    manifest_json TEXT NOT NULL,
+    prepared_json TEXT
+);

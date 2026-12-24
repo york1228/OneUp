@@ -13,6 +13,7 @@ use oneup_core::{
     updater::{
         self,
         cache::{self, CacheStatus, CleanResult},
+        rollback::{self, RollbackResult},
     },
 };
 use std::{
@@ -107,6 +108,21 @@ command!(install_self_update(d,app:AppHandle,version:String)->(){
 });
 command!(start_update(d,app:AppHandle,target:Target)->Vec<Progress>{execute(d,app,vec![target]).await});
 command!(start_batch_update(d,app:AppHandle,targets:Vec<Target>)->Vec<Progress>{execute(d,app,targets).await});
+command!(start_rollback(d,app:AppHandle,id:String,generation:String,confirmation:Option<String>)->RollbackResult{
+    let lock=app.state::<UpdateLock>();
+    let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    let target = d.get(&id)?;
+    let client = if matches!(target.mode, InstallMode::SystemInstaller | InstallMode::UserInstaller)
+        && confirmation.is_none() { Some(d.github()?) } else { None };
+    updater::Engine::new(&d.paths,&d.store,&updater::NativeLauncher)?
+        .rollback(&target,&generation,confirmation.as_deref(),client.as_ref(),&|event| {
+            let _=app.emit("oneup://rollback-progress",Progress{id:id.clone(),event});
+        }).await
+});
+command!(rollback_usage(d)->rollback::Usage{rollback::usage(&d.store)});
+command!(clear_rollback_backups(d)->(){
+    rollback::cleanup(&d.paths,&d.store,true)
+});
 command!(get_settings(d)->Settings{d.store.settings()});
 command!(save_settings(d,settings:Settings)->(){d.store.set_settings(&settings)});
 command!(save_github_token(d,token:String)->(){
@@ -139,6 +155,7 @@ command!(open_path_in_explorer(d,app:AppHandle,location:String,id:Option<String>
         "logs"=>d.paths.logs,
         "data"=>d.paths.database.parent().unwrap().to_path_buf(),
         "install"=>d.get(&id.unwrap_or_default())?.install_path,
+        "rollback"=>rollback::installer_dir(&d.store,&id.unwrap_or_default())?,
         _=>anyhow::bail!("目录无效"),
     };
     ensure!(dir.is_absolute() && dir.is_dir(),"目录不存在");
@@ -250,6 +267,9 @@ fn main() {
             install_self_update,
             start_update,
             start_batch_update,
+            start_rollback,
+            rollback_usage,
+            clear_rollback_backups,
             get_settings,
             save_settings,
             save_github_token,

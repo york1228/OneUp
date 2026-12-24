@@ -23,6 +23,7 @@ pub(super) fn discover(r: &Release, name: &str) -> Option<String> {
                     ".zip",
                     ".tar.gz",
                     ".exe.sha256",
+                    ".msi.sha256",
                     ".zip.sha256",
                     ".gz.sha256",
                 ]
@@ -85,6 +86,8 @@ impl Engine<'_> {
     ) -> Result<(PathBuf, ChecksumStatus)> {
         let path = root.join(if p.asset.to_lowercase().ends_with(".exe") {
             "package.exe"
+        } else if p.asset.to_lowercase().ends_with(".msi") {
+            "package.msi"
         } else {
             "package.archive"
         });

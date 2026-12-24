@@ -82,13 +82,25 @@ impl Fixture {
         packages: Vec<(&str, Vec<u8>)>,
         launcher: &dyn InstallerLauncher,
     ) -> Result<ChecksumStatus> {
+        self.run_version("v2.0.0", packages, launcher).await
+    }
+    async fn run_version(
+        &self,
+        tag: &str,
+        packages: Vec<(&str, Vec<u8>)>,
+        launcher: &dyn InstallerLauncher,
+    ) -> Result<ChecksumStatus> {
+        let prior = self.store.history()?.len();
+        self.events.lock().unwrap().clear();
         let listener = TcpListener::bind("127.0.0.1:0")?;
         listener.set_nonblocking(true)?;
         let mut engine =
             Engine::new(&self.paths, &self.store, launcher)?.loopback(listener.local_addr()?)?;
         engine.relaunch = false;
         engine.close_timeout = std::time::Duration::ZERO;
-        let release = release(&packages.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+        let mut release = release(&packages.iter().map(|(n, _)| *n).collect::<Vec<_>>());
+        release.tag_name = tag.to_owned();
+        let tag = tag.to_owned();
         let responses: Vec<_> = packages
             .into_iter()
             .map(|(n, b)| (n.to_owned(), b))
@@ -119,7 +131,7 @@ impl Fixture {
                     .collect::<Vec<_>>();
                 assert_eq!(
                     lines[0],
-                    format!("GET /org/demo/releases/download/v2.0.0/{name} HTTP/1.1")
+                    format!("GET /org/demo/releases/download/{tag}/{name} HTTP/1.1")
                 );
                 assert!(
                     !lines
@@ -144,7 +156,13 @@ impl Fixture {
             })
             .await;
         server.join().unwrap();
-        assert_eq!(fs::read_dir(&self.paths.tmp)?.count(), 0);
+        if self.paths.tmp.join(".oneup-cache").exists() {
+            assert!(
+                fs::read_dir(self.paths.tmp.join(".oneup-cache"))?
+                    .flatten()
+                    .all(|entry| entry.file_name() == "rollback")
+            );
+        }
         assert!(
             !fs::read_dir(&self.a.install_path)?
                 .flatten()
@@ -153,7 +171,7 @@ impl Fixture {
         let events = self.events.lock().unwrap();
         assert_eq!(events.first(), Some(&UpdateProgressEvent::Queued));
         assert_eq!(events[events.len() - 2], UpdateProgressEvent::CleaningUp);
-        assert_eq!(self.store.history()?.len(), 1);
+        assert_eq!(self.store.history()?.len(), prior + 1);
         result
     }
 }
@@ -282,33 +300,35 @@ async fn traversal_aborts_before_backup() -> Result<()> {
 // Compile a tiny, independent fixture. Never copy an installed application.
 fn binary() -> &'static [u8] {
     static BINARY: OnceLock<Vec<u8>> = OnceLock::new();
-    BINARY.get_or_init(|| {
-        let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("demo.rs");
-        let exe = dir.path().join("demo.exe");
-        fs::write(
-            &src,
-            r#"fn main(){
+    BINARY.get_or_init(|| compile_binary("2.0.0"))
+}
+fn compile_binary(version: &str) -> Vec<u8> {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("demo.rs");
+    let exe = dir.path().join("demo.exe");
+    fs::write(
+        &src,
+        r#"fn main(){
             if std::env::args().nth(1).as_deref()==Some("--hold") {
                 std::thread::sleep(std::time::Duration::from_secs(20));
                 return;
             }
             assert_eq!(std::env::args().nth(1).as_deref(),Some("--version"));
             println!("demo 2.0.0");
-        }"#,
-        )
-        .unwrap();
-        assert!(
-            Command::new("rustc")
-                .arg(&src)
-                .arg("-o")
-                .arg(&exe)
-                .status()
-                .unwrap()
-                .success()
-        );
-        fs::read(exe).unwrap()
-    })
+        }"#
+        .replace("2.0.0", version),
+    )
+    .unwrap();
+    assert!(
+        Command::new("rustc")
+            .arg(&src)
+            .arg("-o")
+            .arg(&exe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    fs::read(exe).unwrap()
 }
 const CLI: &str = "demo-x86_64-pc-windows-msvc.zip";
 #[tokio::test]
@@ -470,6 +490,7 @@ impl InstallerLauncher for MockInstaller {
                 ]
             ),
             InstallerFlavor::Nsis => assert_eq!(p.args, ["/S"]),
+            InstallerFlavor::Msi => panic!("unexpected MSI"),
             InstallerFlavor::Standard => assert!(p.args.is_empty()),
         }
         if self.code == 0 {
@@ -551,7 +572,7 @@ async fn custom_cache_retention_and_job_isolation() -> Result<()> {
             assert_eq!(cleaned_bytes, 0);
             assert_eq!(live.size_bytes, archive.len() as u64);
             assert_eq!(live.file_count, 1);
-            assert_eq!(fs::read_dir(&root)?.count(), 1);
+            assert_eq!(fs::read_dir(&root)?.count(), 2);
             let file = fs::read_dir(root.join("saved/demo-v2.0.0"))?
                 .next()
                 .unwrap()?
@@ -566,3 +587,6 @@ async fn custom_cache_retention_and_job_isolation() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "updates/rollback_tests.rs"]
+mod rollback_tests;
