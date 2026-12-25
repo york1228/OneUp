@@ -37,6 +37,9 @@ import {
   pickInitialAddMode,
   type AddModalMode,
 } from "./AddAppModal";
+import { NpmInstallPanel } from "./NpmInstallPanel";
+import { listen } from "@tauri-apps/api/event";
+import type { NpmLogEvent } from "./api";
 
 type Common = {
   onClose: () => void;
@@ -44,35 +47,217 @@ type Common = {
   run: Run;
   onSave: (binding: Binding) => void;
 };
+export type PresencePhase = "closed" | "entering" | "open" | "closing";
+
+const inertCounts = new WeakMap<HTMLElement, number>();
+
+function acquireInert(el: HTMLElement) {
+  const next = (inertCounts.get(el) ?? 0) + 1;
+  inertCounts.set(el, next);
+  el.inert = true;
+}
+
+function releaseInert(el: HTMLElement) {
+  const next = Math.max(0, (inertCounts.get(el) ?? 1) - 1);
+  if (next === 0) {
+    inertCounts.delete(el);
+    el.inert = false;
+  } else {
+    inertCounts.set(el, next);
+  }
+}
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function scheduleFrame(cb: () => void): { kind: "raf" | "timeout"; id: number } {
+  if (
+    typeof window !== "undefined" &&
+    typeof window.requestAnimationFrame === "function"
+  ) {
+    return { kind: "raf", id: window.requestAnimationFrame(cb) };
+  }
+  return { kind: "timeout", id: Number(setTimeout(cb, 16)) };
+}
+
+function cancelFrame(handle: { kind: "raf" | "timeout"; id: number } | null) {
+  if (!handle) return;
+  if (
+    handle.kind === "raf" &&
+    typeof window !== "undefined" &&
+    typeof window.cancelAnimationFrame === "function"
+  ) {
+    window.cancelAnimationFrame(handle.id);
+  } else {
+    clearTimeout(handle.id);
+  }
+}
+
+export function computePresencePhase(
+  open: boolean,
+  current: PresencePhase,
+): PresencePhase {
+  if (open) return current === "open" ? "open" : "entering";
+  return current === "closed" ? "closed" : "closing";
+}
+
+export function useAnimatedPresence<T>(
+  value: T | null | undefined,
+  exitMs = 240,
+) {
+  const [cached, setCached] = useState<T | null>(value ?? null);
+  const [phase, setPhase] = useState<PresencePhase>(
+    value != null ? "open" : "closed",
+  );
+  const phaseRef = useRef<PresencePhase>(phase);
+  phaseRef.current = phase;
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const frameRef = useRef<{ kind: "raf" | "timeout"; id: number } | null>(null);
+
+  const clearTimers = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (frameRef.current) {
+      cancelFrame(frameRef.current);
+      frameRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    clearTimers();
+    if (value != null) {
+      setCached(value);
+      const next = computePresencePhase(true, phaseRef.current);
+      if (next === "entering" && prefersReducedMotion()) {
+        phaseRef.current = "open";
+        setPhase("open");
+      } else {
+        phaseRef.current = next;
+        setPhase(next);
+        if (next === "entering") {
+          frameRef.current = scheduleFrame(() => {
+            frameRef.current = scheduleFrame(() => {
+              frameRef.current = null;
+              phaseRef.current = "open";
+              setPhase("open");
+            });
+          });
+        }
+      }
+    } else {
+      const next = computePresencePhase(false, phaseRef.current);
+      if (next === "closed" || prefersReducedMotion()) {
+        phaseRef.current = "closed";
+        setPhase("closed");
+        setCached(null);
+      } else {
+        phaseRef.current = "closing";
+        setPhase("closing");
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          phaseRef.current = "closed";
+          setPhase("closed");
+          setCached(null);
+        }, exitMs + 80);
+      }
+    }
+    return clearTimers;
+  }, [value, exitMs]);
+
+  const finishExit = () => {
+    if (phaseRef.current === "closing") {
+      clearTimers();
+      phaseRef.current = "closed";
+      setPhase("closed");
+      setCached(null);
+    }
+  };
+
+  return {
+    mounted: phase !== "closed" && cached != null,
+    item: cached,
+    closing: phase === "closing",
+    phase,
+    phaseClass:
+      phase === "open"
+        ? "is-open"
+        : phase === "closing"
+          ? "is-closing"
+          : "is-entering",
+    finishExit,
+  };
+}
+
 export function Overlay({
   title,
   drawer = false,
   icon,
+  closing = false,
+  phaseClass = "is-open",
+  onTransitionEnd,
   onClose,
   children,
 }: {
   title: string;
   drawer?: boolean;
   icon?: ReactNode;
+  closing?: boolean;
+  phaseClass?: string;
+  onTransitionEnd?: () => void;
   onClose: () => void;
   children: ReactNode;
 }) {
+  const backdrop = useRef<HTMLDivElement>(null);
   const root = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
-    const prior = document.activeElement as HTMLElement;
-    const outside = document.querySelectorAll<HTMLElement>("aside,main");
-    outside.forEach((e) => (e.inert = true));
-    root.current?.focus();
-    return () => {
-      outside.forEach((e) => (e.inert = false));
-      prior?.focus();
+    if (closing) return;
+    const prior = document.activeElement as HTMLElement | null;
+    const container = backdrop.current;
+    // Never mark an ancestor of this overlay inert (prevents freezing clicks/scroll/Esc).
+    const outside = Array.from(
+      document.querySelectorAll<HTMLElement>("aside,main"),
+    ).filter((el) => !container || !el.contains(container));
+    outside.forEach(acquireInert);
+    root.current?.focus({ preventScroll: true });
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCloseRef.current();
+      }
     };
-  }, []);
+    window.addEventListener("keydown", handleKey);
+    return () => {
+      window.removeEventListener("keydown", handleKey);
+      outside.forEach(releaseInert);
+      prior?.focus?.({ preventScroll: true });
+    };
+  }, [closing]);
+
+  const stateClass = drawer
+    ? closing
+      ? "is-closing"
+      : phaseClass || "is-open"
+    : "";
+
   return (
     <div
-      className={"overlay " + (drawer ? "slide" : "")}
+      ref={backdrop}
+      className={
+        "overlay " + (drawer ? "slide" : "modal-wrap") + (stateClass ? " " + stateClass : "")
+      }
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!closing && e.target === e.currentTarget) onClose();
       }}
     >
       <div
@@ -82,8 +267,15 @@ export function Overlay({
         aria-modal="true"
         aria-label={title}
         className={drawer ? "drawer" : "modal"}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") onClose();
+        onTransitionEnd={(e) => {
+          if (
+            drawer &&
+            closing &&
+            e.target === e.currentTarget &&
+            e.propertyName === "transform"
+          ) {
+            onTransitionEnd?.();
+          }
         }}
       >
         <div className="dialoghead">
@@ -91,7 +283,14 @@ export function Overlay({
             {icon}
             {title}
           </h2>
-          <button className="ghost icon" onClick={onClose} aria-label="关闭">
+          <button
+            type="button"
+            className="ghost icon"
+            onClick={() => {
+              if (!closing) onClose();
+            }}
+            aria-label="关闭"
+          >
             <X />
           </button>
         </div>
@@ -174,6 +373,15 @@ export function Editor({
           <button
             type="button"
             role="tab"
+            aria-selected={tab === "npm"}
+            className={"add-mode-tab" + (tab === "npm" ? " active" : "")}
+            onClick={() => setTab("npm")}
+          >
+            npm 包
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={tab === "manual"}
             className={"add-mode-tab" + (tab === "manual" ? " active" : "")}
             onClick={() => setTab("manual")}
@@ -182,7 +390,14 @@ export function Editor({
           </button>
         </div>
       )}
-      {!row && tab === "github" ? (
+      {!row && tab === "npm" ? (
+        <NpmInstallPanel
+          onClose={onClose}
+          onInstalled={onInstalled ?? (async () => {})}
+          onOpenApp={onOpenApp ?? (() => {})}
+          disabled={disabled}
+        />
+      ) : !row && tab === "github" ? (
         <GitHubInstallPanel
           initialRepo={initial?.repository}
           onClose={onClose}
@@ -332,6 +547,9 @@ export function Details({
   checking,
   row,
   event,
+  closing = false,
+  phaseClass = "is-open",
+  onTransitionEnd,
   onClose,
   onCheck,
   onForce,
@@ -356,6 +574,9 @@ export function Details({
   event?: Progress;
   icon: ReactNode;
   checking: boolean;
+  closing?: boolean;
+  phaseClass?: string;
+  onTransitionEnd?: () => void;
   onCheck: () => void;
   onForce: () => void;
   checkBlocked: boolean;
@@ -378,6 +599,22 @@ export function Details({
   const [backup, setBackup] = useState<Detail["rollback"]>(null);
   const [undo, setUndo] = useState<Detail["rollback"]>(null);
   const [failure, fail] = useState("");
+  const [npmLogs, setNpmLogs] = useState<string[]>([]);
+  const isNpm = b.source_kind === "npm";
+  useEffect(() => {
+    if (!isNpm) return;
+    let unlisten: (() => void) | undefined;
+    void listen<NpmLogEvent>("oneup://npm-log", ({ payload }) => {
+      if (payload.id === b.id) {
+        setNpmLogs((old) => [...old.slice(-120), payload.line]);
+      }
+    }).then((stop) => {
+      unlisten = stop;
+    });
+    return () => {
+      unlisten?.();
+    };
+  }, [b.id, isNpm]);
   useEffect(() => {
     if (disabled || b.watch) return;
     let canceled = false;
@@ -400,7 +637,15 @@ export function Details({
   if (b.watch) {
     const w = b.watch;
     return (
-      <Overlay drawer icon={icon} title={b.name} onClose={onClose}>
+      <Overlay
+        drawer
+        icon={icon}
+        title={b.name}
+        closing={closing}
+        phaseClass={phaseClass}
+        onTransitionEnd={onTransitionEnd}
+        onClose={onClose}
+      >
         <div className="drawerbody">
           <div className="flex gap-2 items-center">
             <button className="link" onClick={() => open(repo)}>
@@ -450,7 +695,7 @@ export function Details({
       </Overlay>
     );
   }
-  if (undo)
+  if (undo && !isNpm)
     return (
       <Overlay
         title={"回退 " + b.name}
@@ -469,8 +714,199 @@ export function Details({
         />
       </Overlay>
     );
+  if (isNpm) {
+    const pkg = b.npm_package ?? b.repository;
+    const pm = b.package_manager ?? "npm";
+    const npmUrl = "https://www.npmjs.com/package/" + pkg;
+    const targetVer = r.latest?.replace(/^v/i, "") ?? "";
+    const upgradeCmd =
+      pm === "npm"
+        ? `npm install -g ${pkg}@${targetVer || "latest"}`
+        : `${pm} add -g ${pkg}@${targetVer || "latest"}`;
+    const runNpmUpgrade = () =>
+      run("升级 " + b.name, async () => {
+        if (!targetVer) return;
+        setNpmLogs([]);
+        const res = await api.upgradeNpm(b.id, targetVer);
+        setNpmLogs(res.logs);
+        await onRollback();
+        return `${b.name} 已升级至 v${res.to_version}`;
+      });
+    const runNpmRollback = () => {
+      if (!backup) return;
+      void run("回退 " + b.name, async () => {
+        setNpmLogs([]);
+        const ver = await api.rollbackNpm(b.id, backup.generation);
+        setBackup(null);
+        await onRollback();
+        return `${b.name} 已回退到 v${ver}`;
+      });
+    };
+    return (
+      <Overlay
+        drawer
+        icon={icon}
+        title={b.name}
+        closing={closing}
+        phaseClass={phaseClass}
+        onTransitionEnd={onTransitionEnd}
+        onClose={onClose}
+      >
+        <div className="drawerbody">
+          <div className="flex gap-2 items-center flex-wrap">
+            <button className="link" onClick={() => open(npmUrl)}>
+              {pkg}
+              <ExternalLink />
+            </button>
+            <span className="skill-source-tag">Agent CLI</span>
+            <span className="skill-link-tag">免额度</span>
+          </div>
+          {checking && <p role="status">正在检查 {b.name}…</p>}
+          <div className="actions my-5 flex-wrap">
+            {!b.verified && (
+              <>
+                <button disabled={disabled} onClick={onVerify}>
+                  确认来源
+                </button>
+                <button disabled={disabled} onClick={onIgnore}>
+                  忽略
+                </button>
+              </>
+            )}
+            {b.verified && r.status === "UpdateAvailable" && targetVer && (
+              <button
+                className="primary"
+                disabled={disabled}
+                onClick={() => void runNpmUpgrade()}
+              >
+                <ArrowUp />
+                立即升级至 v{targetVer}
+              </button>
+            )}
+            <button disabled={disabled} onClick={onCheck}>
+              <RefreshCw className={checking ? "animate-spin" : ""} />
+              {checking ? "检查中…" : "检查更新"}
+            </button>
+            {isValidRollback(backup) && (
+              <button disabled={disabled} onClick={runNpmRollback}>
+                回退到 v{backup.from_version}
+              </button>
+            )}
+          </div>
+          {!isValidRollback(backup) && (
+            <p className="rollback-empty-hint">
+              版本回退：暂无可回退记录（经 OneUp 升级后自动保留 14 天）
+            </p>
+          )}
+          {r.error && <p className="danger">{reason(r.error)}</p>}
+          <dl className="panel info">
+            <dt>npm 包名</dt>
+            <dd>
+              <code>{pkg}</code>
+            </dd>
+            <dt>本地版本</dt>
+            <dd>
+              <code>{r.local?.normalized ?? b.last_known_version ?? "未知"}</code>
+            </dd>
+            <dt>最新版本</dt>
+            <dd>
+              <code>{r.latest ?? "—"}</code> · {statuses[r.status]}
+            </dd>
+            <dt>升级方式</dt>
+            <dd>
+              <code>{upgradeCmd}</code>
+            </dd>
+            <dt>安装路径</dt>
+            <dd>{b.install_path || "仅关注"}</dd>
+            <dt>上次检查</dt>
+            <dd>
+              {row.checked_at
+                ? new Date(row.checked_at * 1000).toLocaleString("zh-CN")
+                : "暂无记录"}
+              {row.check_state === "Cached" && "（缓存）"}
+            </dd>
+          </dl>
+          {npmLogs.length > 0 && (
+            <section>
+              <h3>升级日志</h3>
+              <div className="npm-term" role="log">
+                {npmLogs.map((line, i) => (
+                  <div
+                    key={i}
+                    className={
+                      line.startsWith(">")
+                        ? "cmd"
+                        : line.startsWith("✓")
+                          ? "ok"
+                          : ""
+                    }
+                  >
+                    {line}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+          {notes && (
+            <section>
+              <h3>版本信息</h3>
+              <div className="panel markdown">
+                <ReleaseBody notes={notes} repo={npmUrl} open={open} />
+              </div>
+            </section>
+          )}
+          <section>
+            <h3>
+              <History />
+              最近记录
+            </h3>
+            {failure && <p>{failure}</p>}
+            {!history.length ? (
+              <p>暂无记录</p>
+            ) : (
+              history.map((h, i) => <HistoryEntry key={i} h={h} />)
+            )}
+          </section>
+          <div className="between mt-7">
+            <span />
+            <button
+              className="danger ghost"
+              disabled={disabled}
+              onClick={async () => {
+                if (
+                  await confirm(
+                    "OneUp 将停止追踪「" +
+                      b.name +
+                      "」，不会卸载程序或删除任何本地配置。",
+                    {
+                      title: "从列表移除",
+                      kind: "warning",
+                      okLabel: "从列表移除",
+                      cancelLabel: "取消",
+                    },
+                  )
+                )
+                  onRemove();
+              }}
+            >
+              <Trash2 />
+              从列表移除
+            </button>
+          </div>
+        </div>
+      </Overlay>
+    );
+  }
   return (
-    <Overlay drawer icon={icon} title={b.name} onClose={onClose}>
+    <Overlay
+      drawer
+      icon={icon}
+      title={b.name}
+      closing={closing}
+      phaseClass={phaseClass}
+      onTransitionEnd={onTransitionEnd}
+      onClose={onClose}
+    >
       <div className="drawerbody">
         <div className="flex gap-2 items-center flex-wrap">
           <button className="link" onClick={() => open(repo)}>

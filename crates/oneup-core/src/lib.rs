@@ -2,16 +2,26 @@ pub mod ai;
 pub mod desktop;
 pub mod github_install;
 pub mod icons;
+pub mod npm;
 pub mod oauth;
 pub mod resolver;
 pub mod rules;
 pub mod scanner;
+pub mod skills;
 pub mod source;
 pub mod storage;
 pub mod updater;
 pub mod version;
 
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    #[default]
+    Github,
+    Npm,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InstallMode {

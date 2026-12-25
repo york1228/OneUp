@@ -14,18 +14,22 @@ import {
   Upload,
   RotateCcw,
   Trash2,
+  Sparkles,
+  Terminal,
 } from "lucide-react";
 import {
   api,
   type Bootstrap,
   type CacheStatus,
+  type CliEnvItem,
   type RollbackUsage,
   type Quota,
   type Run,
   type Settings,
+  type SkillPresetDir,
 } from "./api";
 
-import { size } from "./state";
+import { formatLocalPath, size } from "./state";
 import { BackupStorage, clearBackups } from "./rollback";
 import {
   DeviceFlowStatus,
@@ -37,7 +41,7 @@ type Props = {
   checkSelf: () => void;
   showNotes: () => void;
   showOnboarding: () => void;
-  onOpenApp?: (appId: string) => void;
+  onOpenApp?: (appId: string, kind?: string) => void;
   data: Bootstrap;
   disabled: boolean;
   rate: (q: Quota) => void;
@@ -226,6 +230,34 @@ export function SettingsPage({
       return "设置已保存";
     });
   const roots = s.scan_roots;
+  const customSkillDirs = s.skill_custom_dirs ?? [];
+  const disabledPresets = s.skill_presets_disabled ?? [];
+  const [skillPresets, setSkillPresets] = useState<SkillPresetDir[]>([]);
+  const [cliEnv, setCliEnv] = useState<CliEnvItem[]>([]);
+  useEffect(() => {
+    let stale = false;
+    api
+      .skillPresets()
+      .then((list) => {
+        if (!stale) setSkillPresets(list);
+      })
+      .catch(() => undefined);
+    api
+      .cliEnvStatus()
+      .then((list) => {
+        if (!stale) setCliEnv(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      stale = true;
+    };
+  }, [disabledPresets.join(",")]);
+  const togglePreset = (id: string, enabled: boolean) => {
+    const next = enabled
+      ? disabledPresets.filter((x) => x !== id)
+      : [...new Set([...disabledPresets, id])];
+    void save({ skill_presets_disabled: next });
+  };
   const reset = () => rate({ remaining: null, limit: null });
   const flow = useDeviceFlow(async (_login, q) => {
     rate(q);
@@ -364,6 +396,104 @@ export function SettingsPage({
             ))
           )}
         </details>
+      </section>
+      <section className="panel">
+        <div className="between">
+          <h3>
+            <Sparkles />
+            AI Skills 扫描目录
+          </h3>
+          <button
+            onClick={() =>
+              run("选择目录", async () => {
+                const path = await api.pick(true);
+                if (!path) return;
+                if (
+                  customSkillDirs.some(
+                    (x) => x.toLowerCase() === path.toLowerCase(),
+                  )
+                )
+                  return "目录已存在";
+                await api.settings({
+                  ...s,
+                  skill_custom_dirs: [...customSkillDirs, path],
+                });
+                await refresh();
+                return "已添加自定义技能目录";
+              })
+            }
+          >
+            <FolderPlus />
+            添加目录
+          </button>
+        </div>
+        <p>选择要扫描的 AI Skills 预设目录，或添加自定义目录。</p>
+        <div className="skill-preset-list">
+          {skillPresets.map((p) => (
+            <label key={p.id} className="between path skill-preset-row">
+              <span className="flex items-center gap-2 min-w-0">
+                <input
+                  type="checkbox"
+                  checked={p.enabled}
+                  onChange={(e) => togglePreset(p.id, e.target.checked)}
+                />
+                <strong>{p.label}</strong>
+                <code className="truncate">{formatLocalPath(p.path)}</code>
+              </span>
+              <span className={"status " + (p.exists ? "g2" : "")}>
+                <i />
+                {p.exists ? "已发现" : "不存在"}
+              </span>
+            </label>
+          ))}
+        </div>
+        {customSkillDirs.map((p) => (
+          <div className="between path" key={p}>
+            <code>{formatLocalPath(p)}</code>
+            <button
+              aria-label={"移除 " + p}
+              className="ghost icon"
+              onClick={() =>
+                save({
+                  skill_custom_dirs: customSkillDirs.filter((x) => x !== p),
+                })
+              }
+            >
+              <X />
+            </button>
+          </div>
+        ))}
+      </section>
+      <section className="panel">
+        <h3>
+          <Terminal />
+          命令行环境检测
+        </h3>
+        <p>只读检测本机常用的包管理器与 Git 版本，用于 Agent CLI 与 AI Skills 更新。</p>
+        <div className="cli-env-grid">
+          {(cliEnv.length
+            ? cliEnv
+            : (["npm", "pnpm", "bun", "git"] as const).map((name) => ({
+                name,
+                available: false,
+                version: null,
+                path: null,
+              }))
+          ).map((item) => (
+            <div key={item.name} className="cli-env-item">
+              <div className="between">
+                <strong>{item.name}</strong>
+                <span className={"status " + (item.available ? "g2" : "")}>
+                  <i />
+                  {item.available ? "可用" : "未检测到"}
+                </span>
+              </div>
+              <small>
+                <code>{item.version ?? "—"}</code>
+              </small>
+            </div>
+          ))}
+        </div>
       </section>
       <section id="github-token" tabIndex={-1} className="panel">
         <div className="between">

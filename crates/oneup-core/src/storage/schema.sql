@@ -36,3 +36,54 @@ CREATE TABLE IF NOT EXISTS rollback_records (
 );
 CREATE TABLE IF NOT EXISTS github_public_evidence (repo_key TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS github_stale (repo_key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS npm_cache (
+    pkg_key TEXT PRIMARY KEY,
+    version TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    checked_at INTEGER NOT NULL,
+    problem TEXT
+);
+CREATE TABLE IF NOT EXISTS npm_rollbacks (
+    app_id TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    generation TEXT NOT NULL,
+    npm_package TEXT NOT NULL,
+    package_manager TEXT NOT NULL,
+    from_version TEXT NOT NULL,
+    to_version TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS skills (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    canonical_path TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    entries_json TEXT NOT NULL,
+    source_json TEXT NOT NULL,
+    local_fingerprint TEXT,
+    baseline_fingerprint TEXT,
+    baseline_files_json TEXT,
+    skipped_ref TEXT,
+    updated_at INTEGER DEFAULT (unixepoch())
+);
+CREATE TABLE IF NOT EXISTS skill_checks (
+    skill_id TEXT PRIMARY KEY,
+    checked_at INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    remote_ref TEXT,
+    remote_version TEXT,
+    summary TEXT,
+    changed_files_json TEXT,
+    diff_preview TEXT,
+    diff_truncated INTEGER NOT NULL DEFAULT 0,
+    local_modified_json TEXT,
+    error TEXT
+);
+CREATE TABLE IF NOT EXISTS skill_rollbacks (
+    skill_id TEXT PRIMARY KEY,
+    created_at INTEGER NOT NULL,
+    generation TEXT NOT NULL,
+    from_ref TEXT,
+    to_ref TEXT,
+    snapshot_path TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL
+);

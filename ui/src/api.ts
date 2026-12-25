@@ -2,6 +2,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { open, save, confirm } from "@tauri-apps/plugin-dialog";
 
+export type SourceKind = "github" | "npm";
 export type Mode =
   "UserInstaller" | "SystemInstaller" | "Portable" | "SingleBinaryCli";
 export type Status =
@@ -61,6 +62,10 @@ export type Row = {
     install_path: string;
     last_known_version: string | null;
     asset_rule: object | null;
+    source_kind?: SourceKind;
+    npm_package?: string | null;
+    package_manager?: "npm" | "pnpm" | "bun" | string | null;
+    cli_command?: string | null;
   };
   report: Report;
   notes: string | null;
@@ -98,6 +103,7 @@ export type RollbackBackupItem = {
   to_version: string;
   size_bytes: number;
   expires_at: number;
+  kind?: "app" | "cli" | "skill" | string;
 };
 export type RollbackUsage = {
   app_count: number;
@@ -219,6 +225,120 @@ export type Settings = {
   scan_roots: string[];
   exclude_patterns: string[];
   proxy: "System" | "Direct" | { Custom: string };
+  skill_presets_disabled?: string[];
+  skill_custom_dirs?: string[];
+};
+export type NpmInspectPreview = {
+  package: string;
+  display_name: string;
+  version: string;
+  integrity: string | null;
+  description: string | null;
+  homepage: string | null;
+  repository_github: string | null;
+  available_managers: string[];
+  already_tracked_id: string | null;
+};
+export type NpmUpgradeResult = {
+  app_id: string;
+  from_version: string | null;
+  to_version: string;
+  logs: string[];
+  rollback_available: boolean;
+};
+export type NpmLogEvent = {
+  id: string;
+  line: string;
+};
+export type CliEnvItem = {
+  name: string;
+  available: boolean;
+  version: string | null;
+  path: string | null;
+};
+export type SkillPresetDir = {
+  id: string;
+  label: string;
+  path: string;
+  exists: boolean;
+  enabled: boolean;
+};
+export type SkillEntry = {
+  tool_label: string;
+  preset_id: string | null;
+  link_path: string;
+  is_symlink: boolean;
+};
+export type SkillSource =
+  | {
+      kind: "git";
+      repo_root: string;
+      subpath: string;
+      remote_url: string;
+      branch: string;
+      head_commit: string | null;
+      github_repo: string | null;
+    }
+  | {
+      kind: "lockfile";
+      lockfile_path: string;
+      github_repo: string;
+      git_ref: string;
+      subpath: string;
+      tracked_ref: string | null;
+    }
+  | {
+      kind: "manual_github";
+      github_repo: string;
+      git_ref: string;
+      subpath: string;
+      tracked_ref: string | null;
+    }
+  | { kind: "local" };
+export type SkillStatus =
+  | "Local"
+  | "UpToDate"
+  | "UpdateAvailable"
+  | "LocalModified"
+  | "Skipped"
+  | "Error";
+export type SkillRollbackInfo = {
+  from_ref: string | null;
+  expires_at: number;
+  generation: string;
+  size_bytes: number;
+};
+export type SkillView = {
+  id: string;
+  name: string;
+  description: string;
+  canonical_path: string;
+  entries: SkillEntry[];
+  shared_symlink: boolean;
+  source: SkillSource;
+  status: SkillStatus;
+  checked_at: number | null;
+  remote_ref: string | null;
+  remote_version: string | null;
+  summary: string | null;
+  changed_files: string[];
+  diff_preview: string | null;
+  diff_truncated: boolean;
+  local_modified: string[];
+  skipped_ref: string | null;
+  error: string | null;
+  rollback: SkillRollbackInfo | null;
+};
+export type SkillScanResult = {
+  skills: SkillView[];
+  discovered_roots: SkillPresetDir[];
+};
+export type SkillUpdateResult = {
+  skill_id: string;
+  name: string;
+  updated: boolean;
+  message: string;
+  rollback_available: boolean;
 };
 export type Bootstrap = {
   quota?: Quota;
@@ -362,8 +482,34 @@ export const api = {
       "clean_download_cache_now",
     ),
   openCache: () => invoke<void>("open_download_cache_dir"),
-  explorer: (location: "install" | "data" | "logs" | "rollback", id?: string) =>
-    invoke<void>("open_path_in_explorer", { location, id: id ?? null }),
+  inspectNpm: (input: string) =>
+    invoke<NpmInspectPreview>("inspect_npm_package", { input }),
+  addNpm: (input: string, manager: string | null, watchOnly: boolean) =>
+    invoke<string>("add_npm_package", { input, manager, watchOnly }),
+  upgradeNpm: (id: string, targetVersion: string) =>
+    invoke<NpmUpgradeResult>("upgrade_npm_cli", { id, targetVersion }),
+  rollbackNpm: (id: string, generation: string) =>
+    invoke<string>("rollback_npm_cli", { id, generation }),
+  cliEnvStatus: () => invoke<CliEnvItem[]>("cli_env_status"),
+  skillPresets: () => invoke<SkillPresetDir[]>("list_skill_presets"),
+  scanSkills: () => invoke<SkillScanResult>("scan_skills"),
+  listSkills: () => invoke<SkillView[]>("list_skills"),
+  checkSkills: () => invoke<SkillView[]>("check_skills"),
+  checkSkill: (id: string) => invoke<SkillView>("check_skill", { id }),
+  updateSkill: (id: string, forceWithBackup: boolean) =>
+    invoke<SkillUpdateResult>("update_skill", { id, forceWithBackup }),
+  updateAllSafeSkills: () =>
+    invoke<SkillUpdateResult[]>("update_all_safe_skills"),
+  skipSkillUpdate: (id: string, remoteRef: string) =>
+    invoke<SkillView>("skip_skill_update", { id, remoteRef }),
+  bindSkillGithub: (id: string, url: string) =>
+    invoke<SkillView>("bind_skill_github", { id, url }),
+  rollbackSkill: (id: string, generation: string) =>
+    invoke<SkillView>("rollback_skill", { id, generation }),
+  explorer: (
+    location: "install" | "data" | "logs" | "rollback" | "skill",
+    id?: string,
+  ) => invoke<void>("open_path_in_explorer", { location, id: id ?? null }),
   pick: (directory: boolean) =>
     open({
       directory,

@@ -295,7 +295,7 @@ export function BackupStorage({
 }: {
   usage: RollbackUsage;
   clear: () => void;
-  onOpenApp?: (appId: string) => void;
+  onOpenApp?: (appId: string, kind?: string) => void;
 }) {
   const items = usage.items ?? [];
   return (
@@ -306,7 +306,7 @@ export function BackupStorage({
             回退备份 · {size(usage.size_bytes)}（{usage.app_count} 款软件）
           </strong>
           <small className="block">
-            这里用于查看和管理备份占用的磁盘空间；如需回退某款软件，请在主列表点开对应软件的右侧详情。每款软件只保留上次更新前的版本，14
+            这里用于查看和管理备份占用的磁盘空间；如需回退某款软件、Agent CLI 或 AI Skill，请在对应列表点开右侧详情。每项只保留上次更新前的版本，14
             天后自动清理。
           </small>
         </div>
@@ -318,19 +318,30 @@ export function BackupStorage({
       {items.length > 0 && (
         <div className="backup-list">
           {items.map((item) => (
-            <div className="backup-row" key={item.app_id}>
+            <div className="backup-row" key={(item.kind ?? "app") + ":" + item.app_id}>
               <div className="min-w-0">
-                <strong className="backup-name">{item.app_name}</strong>
+                <strong className="backup-name">
+                  {item.app_name}{" "}
+                  {item.kind === "cli" && (
+                    <span className="skill-source-tag">Agent CLI</span>
+                  )}
+                  {item.kind === "skill" && (
+                    <span className="skill-link-tag">AI Skill</span>
+                  )}
+                </strong>
                 <small className="backup-meta">
-                  可回退至 v{item.from_version.replace(/^v/i, "")} ·{" "}
-                  {size(item.size_bytes)}
+                  可回退至{" "}
+                  {/^\d/.test(item.from_version)
+                    ? "v" + item.from_version.replace(/^v/i, "")
+                    : item.from_version}{" "}
+                  · {size(item.size_bytes)}
                 </small>
               </div>
               {onOpenApp && (
                 <button
                   type="button"
                   className="small tint"
-                  onClick={() => onOpenApp(item.app_id)}
+                  onClick={() => onOpenApp(item.app_id, item.kind)}
                 >
                   前往回退 →
                 </button>

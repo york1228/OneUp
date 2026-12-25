@@ -380,12 +380,10 @@ export function OnboardingModal({
                 </div>
               </div>
               <div className="ob-slide-title">
-                ① 一键扫描本机，确认来源后持续追踪
+                ① 一键扫描本机，覆盖软件、Agent CLI 与 AI Skills
               </div>
               <div className="ob-slide-desc">
-                点「扫描本机」会自动识别电脑里的 GitHub
-                软件。新发现的软件只需点一次
-                <strong>「确认来源」</strong>防误匹配，之后就能一键查新和更新。
+                点「扫描本机」会自动识别电脑里的 GitHub 软件与全局 Agent CLI（npm 源免额度查更新）。独立「AI Skills」页签还会帮你整理多个工具的技能目录并合并软链接共享项。
               </div>
               {appCount === 0 && onScanNow && (
                 <div className="ob-first-scan-cta">
@@ -438,11 +436,10 @@ export function OnboardingModal({
                 </div>
               </div>
               <div className="ob-slide-title">
-                ② 先校验再静默安装，随时可以一键回退
+                ② 先保护再更新，随时可以一键回退
               </div>
               <div className="ob-slide-desc">
-                每次更新都会在本地核对 GitHub 官方 SHA-256
-                摘要，默认推荐静默安装。万一新版不习惯，在软件详情里可以一键退回上一版，绝不删改个人配置。
+                桌面软件自动核对官方 SHA-256，Agent CLI 通过原包管理器精准升级并记录日志，AI Skills 自动拦截本地修改、展示变更预览并保留 14 天回退快照，绝不删改个人配置。
               </div>
             </div>
           )}

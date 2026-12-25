@@ -27,6 +27,8 @@ pub struct BackupItem {
     pub to_version: String,
     pub size_bytes: u64,
     pub expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -285,6 +287,61 @@ pub fn usage(store: &StateStore) -> Result<Usage> {
             to_version: r.to_version,
             size_bytes: item_bytes,
             expires_at: r.created_at + RETENTION,
+            kind: Some("app".into()),
+        });
+    }
+    for r in store.all_npm_rollbacks()? {
+        if r.created_at.saturating_add(RETENTION) <= now() {
+            continue;
+        }
+        usage.app_count += 1;
+        let app_name = names
+            .get(&r.app_id)
+            .cloned()
+            .unwrap_or_else(|| r.npm_package.clone());
+        usage.items.push(BackupItem {
+            app_id: r.app_id,
+            app_name,
+            from_version: r.from_version,
+            to_version: r.to_version,
+            size_bytes: 0,
+            expires_at: r.created_at + RETENTION,
+            kind: Some("cli".into()),
+        });
+    }
+    let skill_names: std::collections::HashMap<String, String> = store
+        .skills()?
+        .into_iter()
+        .map(|s| (s.id, s.name))
+        .collect();
+    for r in store.all_skill_rollbacks(i64::MAX)? {
+        if r.created_at.saturating_add(RETENTION) <= now() || !r.snapshot_path.is_file() {
+            continue;
+        }
+        usage.app_count += 1;
+        usage.size_bytes += r.size_bytes;
+        let app_name = skill_names
+            .get(&r.skill_id)
+            .cloned()
+            .unwrap_or_else(|| r.skill_id.clone());
+        let from_ver = r
+            .from_ref
+            .as_deref()
+            .map(|s| s.chars().take(7).collect::<String>())
+            .unwrap_or_else(|| "更新前".into());
+        let to_ver = r
+            .to_ref
+            .as_deref()
+            .map(|s| s.chars().take(7).collect::<String>())
+            .unwrap_or_else(|| "当前".into());
+        usage.items.push(BackupItem {
+            app_id: r.skill_id,
+            app_name,
+            from_version: from_ver,
+            to_version: to_ver,
+            size_bytes: r.size_bytes,
+            expires_at: r.created_at + RETENTION,
+            kind: Some("skill".into()),
         });
     }
     usage.items.sort_by(|a, b| {
@@ -310,6 +367,9 @@ pub(super) fn expire(store: &StateStore) -> Result<()> {
 
 pub fn cleanup(paths: &AppPaths, store: &StateStore, all: bool) -> Result<()> {
     let _guard = lock(paths)?;
+    let through = if all { i64::MAX } else { now() - RETENTION };
+    store.clear_npm_rollbacks(through)?;
+    crate::skills::expire_rollbacks(store, all)?;
     if all {
         discard(store, i64::MAX)
     } else {

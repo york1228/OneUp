@@ -22,7 +22,10 @@ test("drawer checks only the opened id through a dedicated IPC command", async (
     },
   };
   t.after(() => delete globalThis.window);
-  assert.match(app, /onCheck=\{\(\) => check\(drawer\)\}/);
+  assert.match(
+    app,
+    /onCheck=\{\(\) => check\((?:drawer|appDrawerState\.item!\.binding\.id)\)\}/,
+  );
   assert.match(app, /await api.check\(id\)/);
   await api.check("only-this-id");
   assert.deepEqual(calls, [["check_app_update", { id: "only-this-id" }]]);

@@ -1,6 +1,7 @@
 //! Desktop operations shared by the command bridge and isolated fixtures.
 use crate::{
-    InstallMode,
+    InstallMode, SourceKind,
+    npm::{self, NpmClient, NpmInspectPreview, NpmUpgradeResult, PackageManager},
     resolver::{self, Confidence, Report, Status},
     scanner::{self, ScanOptions},
     source::{Check, GitHubReleaseSource, Quota, Release, WebAccess},
@@ -194,12 +195,158 @@ impl Desktop {
         }
         self.store.allow_public_web(&keys, enabled)
     }
+    async fn row_npm(
+        &self,
+        mut binding: ManagedApp,
+        result: Option<Result<(npm::NpmPackageInfo, bool), anyhow::Error>>,
+    ) -> Result<Row> {
+        let pkg = binding.npm_package.clone().unwrap_or_default();
+        let local = if binding.watch.is_some() {
+            None
+        } else {
+            npm::resolve_installed_dir(&binding)
+                .and_then(|d| npm::read_package_json_version(&d))
+                .map(|v| version::LocalVersion {
+                    raw: v.clone(),
+                    normalized: v,
+                    source: "package.json".into(),
+                })
+        };
+        let npm_client = NpmClient::configured(self.store.clone()).ok();
+        let cached = npm_client
+            .as_ref()
+            .and_then(|c| c.cached(&pkg).ok().flatten());
+        let (info, checked_at, check_state, problem) = match result {
+            Some(Ok((info, reused))) => (
+                Some(info),
+                Some(updater::now()),
+                if reused {
+                    CheckState::Cached
+                } else {
+                    CheckState::Checked
+                },
+                None,
+            ),
+            Some(Err(e)) => (
+                cached.as_ref().map(|(i, _, _)| i.clone()),
+                cached.as_ref().map(|(_, t, _)| *t),
+                CheckState::Failed,
+                Some(format!("{e:#}")),
+            ),
+            None => match cached {
+                Some((info, ts, _)) => (Some(info), Some(ts), CheckState::Cached, None),
+                None => (None, None, CheckState::Unchecked, None),
+            },
+        };
+        let mut app = binding.as_app();
+        app.updater_hints = vec![];
+        let mut report = Report {
+            app,
+            local: local.clone(),
+            repository: Some(binding.repository.clone()),
+            latest: None,
+            status: Status::Scanned,
+            confidence: Confidence::High,
+            matched_asset: None,
+            evidence: vec![],
+            error: problem,
+        };
+        if let Some(w) = &mut binding.watch {
+            if let Some(ref i) = info {
+                let old = w.clone();
+                w.latest_version = i.version.clone();
+                w.release_url = format!("https://www.npmjs.com/package/{pkg}");
+                if let Some(desc) = &i.description {
+                    w.release_notes = desc.clone();
+                }
+                if *w != old {
+                    let _ = self.store.refresh_watch(&binding.id, w);
+                }
+            }
+            report.latest = (!w.latest_version.is_empty()).then(|| w.latest_version.clone());
+            report.status = if report.error.is_some() {
+                Status::Error
+            } else if w.latest_version.is_empty() {
+                Status::Scanned
+            } else if w.latest_version != w.seen_version {
+                Status::UpdateAvailable
+            } else {
+                Status::Current
+            };
+            return Ok(Row {
+                web_access: WebAccess::ApiOnly,
+                version_only: false,
+                reviewed_manifest: None,
+                reviewed_digest: None,
+                checked_at,
+                check_state,
+                notes: info
+                    .and_then(|i| i.description)
+                    .or_else(|| Some(w.release_notes.clone())),
+                last_failure: None,
+                sources: vec!["npm".into()],
+                binding,
+                report,
+            });
+        }
+        if let Some(ref i) = info {
+            let latest_tag = format!("v{}", i.version);
+            report.latest = Some(latest_tag.clone());
+            report.status = report.version_status(&latest_tag);
+            if binding.skipped_tag.as_ref() == Some(&latest_tag)
+                || binding.skipped_tag.as_deref() == Some(i.version.as_str())
+            {
+                report.status = Status::Skipped;
+            }
+            if report.status == Status::UpdateAvailable {
+                report.matched_asset = Some(format!("{pkg}@{}", i.version));
+            }
+        }
+        if report.error.is_some() {
+            report.status = Status::Error;
+        }
+        if let Some(l) = &local {
+            binding.last_known_version = Some(l.normalized.clone());
+        }
+        let notes = info.map(|i| {
+            let mut lines = Vec::new();
+            if let Some(d) = i.description {
+                lines.push(d);
+            }
+            if let Some(h) = i.homepage {
+                lines.push(format!("\n主页：[{h}]({h})"));
+            }
+            lines.push(format!(
+                "\n包来源：[npmjs.com/package/{pkg}](https://www.npmjs.com/package/{pkg})"
+            ));
+            if let Some(int) = i.integrity {
+                lines.push(format!("\n完整性：`{int}`"));
+            }
+            lines.join("\n")
+        });
+        Ok(Row {
+            web_access: WebAccess::ApiOnly,
+            version_only: false,
+            reviewed_manifest: None,
+            reviewed_digest: None,
+            checked_at,
+            check_state,
+            notes,
+            last_failure: self.store.latest_failure(&binding.id)?,
+            sources: vec!["npm".into()],
+            binding,
+            report,
+        })
+    }
     async fn row(
         &self,
         mut binding: ManagedApp,
         client: &GitHubReleaseSource,
         result: Option<Result<Check, String>>,
     ) -> Result<Row> {
+        if binding.source_kind == SourceKind::Npm {
+            return self.row_npm(binding, None).await;
+        }
         let mut app = binding.as_app();
         let local = if binding.watch.is_some() {
             None
@@ -417,6 +564,8 @@ impl Desktop {
             .collect();
         let rollback = if row.binding.watch.is_some() {
             None
+        } else if row.binding.source_kind == SourceKind::Npm {
+            npm::available_rollback(&self.store, &row.binding)?
         } else {
             updater::rollback::available(&self.store, &row.binding)?
         };
@@ -462,6 +611,22 @@ impl Desktop {
         let mut checks = std::collections::HashMap::new();
         let mut confirmations = std::collections::HashMap::new();
         for app in targets {
+            if app.source_kind == SourceKind::Npm {
+                if review.is_some() {
+                    continue;
+                }
+                let pkg = app.npm_package.clone().unwrap_or_default();
+                let npm_res = match NpmClient::configured(self.store.clone()) {
+                    Ok(c) => c.fetch_latest(&pkg, force).await,
+                    Err(e) => Err(e),
+                };
+                let row = self.row_npm(app, Some(npm_res)).await?;
+                if let Some(local) = &row.report.local {
+                    self.store.set_version(&row.binding.id, &local.normalized)?;
+                }
+                items.push(row);
+                continue;
+            }
             if app.watch.is_some() {
                 if review.is_none() {
                     let result = client.watch_version(&app.repository, force).await;
@@ -598,8 +763,54 @@ impl Desktop {
             })
         });
         let reports = resolver::inspect_all(apps, &opts.rules, Some(&client)).await;
+        let mut unmatched = self.integrate(reports)?;
+        // Discover globally installed Agent CLIs via npm/pnpm/bun package.json (zero GitHub API quota).
+        let extra_pkgs: Vec<String> = managed
+            .iter()
+            .filter_map(|m| m.npm_package.clone())
+            .collect();
+        let npm_clis = npm::discover_global_clis(&extra_pkgs);
+        let current_managed = self.store.apps()?;
+        let mut new_npm = Vec::new();
+        for cli in npm_clis {
+            let pkg_key = cli.package.to_ascii_lowercase();
+            let already = current_managed.iter().any(|m| {
+                m.source_kind == SourceKind::Npm
+                    && m.npm_package
+                        .as_deref()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(&pkg_key))
+                    && m.package_manager
+                        .as_deref()
+                        .is_none_or(|pm| pm.eq_ignore_ascii_case(cli.manager.as_str()))
+            });
+            let is_ignored = ignored.iter().any(|s| {
+                s.eq_ignore_ascii_case(&cli.executable.to_string_lossy())
+                    || s.eq_ignore_ascii_case(&cli.package)
+            });
+            if already || is_ignored {
+                continue;
+            }
+            if let Ok(mut app) = ManagedApp::npm(
+                cli.display_name,
+                cli.package,
+                cli.manager.as_str().into(),
+                cli.executable,
+                cli.package_dir,
+                Some(cli.command),
+                cli.github_repo,
+                None,
+            ) {
+                app.verified = false;
+                app.last_known_version = Some(cli.version);
+                new_npm.push(app);
+            }
+        }
+        if !new_npm.is_empty() {
+            self.store.save_all(&new_npm)?;
+        }
+        unmatched.retain(|c| !c.report.app.name.is_empty());
         Ok(Response {
-            items: self.integrate(reports)?,
+            items: unmatched,
             quota: client.quota(),
         })
     }
@@ -641,6 +852,133 @@ impl Desktop {
     }
     pub fn ignore(&self, path: String) -> Result<()> {
         self.store.ignore_app(&path)
+    }
+    pub async fn inspect_npm(&self, input: &str) -> Result<NpmInspectPreview> {
+        let pkg = npm::parse_npm_input(input)?;
+        let client = NpmClient::configured(self.store.clone())?;
+        let (info, _) = client.fetch_latest(&pkg, false).await?;
+        let env = npm::env_status().await;
+        let available_managers = env
+            .into_iter()
+            .filter(|i| i.available && matches!(i.name.as_str(), "npm" | "pnpm" | "bun"))
+            .map(|i| i.name)
+            .collect();
+        let display_name = npm::known_cli_by_package(&pkg)
+            .map(|k| k.display_name.to_owned())
+            .unwrap_or_else(|| pkg.rsplit('/').next().unwrap_or(&pkg).to_owned());
+        let already_tracked_id = self
+            .store
+            .apps()?
+            .into_iter()
+            .find(|a| {
+                a.source_kind == SourceKind::Npm
+                    && a.npm_package
+                        .as_deref()
+                        .is_some_and(|p| p.eq_ignore_ascii_case(&pkg))
+            })
+            .map(|a| a.id);
+        Ok(NpmInspectPreview {
+            package: pkg,
+            display_name,
+            version: info.version,
+            integrity: info.integrity,
+            description: info.description,
+            homepage: info.homepage,
+            repository_github: info.repository_github,
+            available_managers,
+            already_tracked_id,
+        })
+    }
+    pub async fn add_npm_package(
+        &self,
+        input: &str,
+        manager: Option<String>,
+        watch_only: bool,
+        emit_log: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<String> {
+        let pkg = npm::parse_npm_input(input)?;
+        let client = NpmClient::configured(self.store.clone())?;
+        let (info, _) = client.fetch_latest(&pkg, false).await?;
+        let known = npm::known_cli_by_package(&pkg);
+        let display_name = known
+            .map(|k| k.display_name.to_owned())
+            .unwrap_or_else(|| pkg.rsplit('/').next().unwrap_or(&pkg).to_owned());
+        let cmd_name = known.map(|k| k.command.to_owned());
+        let pm = PackageManager::parse(manager.as_deref().unwrap_or("npm"))?;
+        if watch_only {
+            let watch = crate::storage::Watch {
+                seen_version: info.version.clone(),
+                latest_version: info.version.clone(),
+                release_notes: info.description.unwrap_or_default(),
+                release_url: format!("https://www.npmjs.com/package/{pkg}"),
+                repo_icon: String::new(),
+            };
+            let app = ManagedApp::npm(
+                display_name,
+                pkg,
+                pm.as_str().into(),
+                PathBuf::new(),
+                PathBuf::new(),
+                cmd_name,
+                info.repository_github,
+                Some(watch),
+            )?;
+            self.store.save(&app)?;
+            return Ok(app.id);
+        }
+        npm::run_manager_command(pm, &pkg, &info.version, emit_log).await?;
+        let discovered = npm::discover_global_clis(std::slice::from_ref(&pkg))
+            .into_iter()
+            .find(|c| c.package.eq_ignore_ascii_case(&pkg) && c.manager == pm);
+        let (exe, install_dir, actual_ver) = match discovered {
+            Some(c) => (c.executable, c.package_dir, c.version),
+            None => (
+                PathBuf::new(),
+                std::env::var_os("APPDATA")
+                    .map(|p| PathBuf::from(p).join("npm/node_modules").join(&pkg))
+                    .unwrap_or_else(|| self.paths.tmp.clone()),
+                info.version.clone(),
+            ),
+        };
+        let mut app = ManagedApp::npm(
+            display_name,
+            pkg,
+            pm.as_str().into(),
+            exe,
+            install_dir,
+            cmd_name,
+            info.repository_github,
+            None,
+        )?;
+        app.last_known_version = Some(actual_ver);
+        self.store.save(&app)?;
+        Ok(app.id)
+    }
+    pub async fn upgrade_npm(
+        &self,
+        id: &str,
+        target_version: &str,
+        emit_log: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<NpmUpgradeResult> {
+        let app = self.get(id)?;
+        ensure!(
+            app.source_kind == SourceKind::Npm,
+            "该软件不是 npm Agent CLI"
+        );
+        npm::upgrade_npm_app(&self.store, &app, target_version, emit_log).await
+    }
+    pub async fn rollback_npm(
+        &self,
+        id: &str,
+        generation: &str,
+        emit_log: &(dyn Fn(String) + Send + Sync),
+    ) -> Result<String> {
+        let app = self.get(id)?;
+        ensure!(
+            app.source_kind == SourceKind::Npm,
+            "该软件不是 npm Agent CLI"
+        );
+        npm::rollback_npm_app(&self.store, &app, generation, emit_log).await
     }
     pub async fn save(&self, id: Option<String>, b: Binding) -> Result<String> {
         let (exe, mode) = scanner::selected(&b.path, Some(b.mode))?;
@@ -845,6 +1183,29 @@ impl Desktop {
                 id: target.id.clone(),
                 event,
             };
+            if let Ok(app) = self.get(&target.id)
+                && app.source_kind == SourceKind::Npm
+            {
+                emit(wrap(UpdateProgressEvent::Queued));
+                emit(wrap(UpdateProgressEvent::Installing));
+                let target_ver = target.tag.trim_start_matches(['v', 'V']);
+                let event = match npm::upgrade_npm_app(&self.store, &app, target_ver, &|_| {}).await
+                {
+                    Ok(res) => UpdateProgressEvent::Completed {
+                        new_version: res.to_version,
+                        cleaned_bytes: 0,
+                        auto_clean: true,
+                        warning: None,
+                    },
+                    Err(e) => UpdateProgressEvent::Failed {
+                        reason: format!("{e:#}"),
+                    },
+                };
+                let item = wrap(event);
+                emit(item.clone());
+                results.push(item);
+                continue;
+            }
             let result = match &setup {
                 Ok((client, engine)) => {
                     let plan = &target;

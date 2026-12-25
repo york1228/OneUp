@@ -62,10 +62,29 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
     },
     saves: [],
     themes: [],
+    skills: [],
+    explorerCalls: [],
   };
   mockIPC(
     (cmd, args) => {
       switch (cmd) {
+        case "list_skills":
+          return structuredClone(db.skills);
+        case "scan_skills":
+          if (db.scanSkillsHandler) return db.scanSkillsHandler();
+          return { skills: structuredClone(db.skills), discovered_roots: [] };
+        case "check_skills":
+          if (db.checkSkillsHandler) return db.checkSkillsHandler();
+          return structuredClone(db.skills);
+        case "list_skill_presets":
+          return [];
+        case "cli_env_status":
+          return [];
+        case "rollback_usage":
+          return { app_count: 0, size_bytes: 0, items: [] };
+        case "open_path_in_explorer":
+          db.explorerCalls.push(args);
+          return null;
         case "inspect_github_install":
           db.inspected = args.url;
           return structuredClone(db.preview);
@@ -695,7 +714,7 @@ test("settings shows 3-tier auth status, OAuth guide toggle, prefilled token lin
   await act(() => reopen.click());
   assert.ok(find('[role="dialog"][aria-label="欢迎使用 OneUp"]'));
   await click(".ob-stepper button:nth-child(2)");
-  assert.match(find(".ob-slide-title").textContent, /先校验再静默安装/);
+  assert.match(find(".ob-slide-title").textContent, /先保护再更新/);
   await click(".ob-stepper button:nth-child(3)");
   assert.match(find(".ob-slide-title").textContent, /彻底告别限流/);
   await click(".ob-auth-tab:nth-child(2)");
@@ -821,4 +840,153 @@ test("watch tab, batch exclusion, mark read and conversion from the drawer", asy
   assert.equal(db.inspected, "org/demo");
   assert.ok(action("校验并安装", ".modal"));
   assert.ok(action("弹出向导", ".modal").classList.contains("tint"));
+});
+
+test("AI Skills drawer stays interactive, opens folder, and exits cleanly via close button, Esc, backdrop, and rapid switch", async (t) => {
+  const { db, reload } = await renderApp(t);
+  const makeSkill = (id, name, path) => ({
+    id,
+    name,
+    description: `${name} description`,
+    canonical_path: path,
+    entries: [
+      {
+        tool_label: "Codex",
+        preset_id: "codex",
+        link_path: path,
+        is_symlink: false,
+      },
+    ],
+    shared_symlink: false,
+    source: { kind: "local" },
+    status: "Local",
+    checked_at: null,
+    remote_ref: null,
+    remote_version: null,
+    summary: null,
+    changed_files: [],
+    diff_preview: null,
+    diff_truncated: false,
+    local_modified: [],
+    skipped_ref: null,
+    error: null,
+    rollback: null,
+  });
+  db.skills = [
+    makeSkill(
+      "skill-ppt",
+      "codex-ppt",
+      "C:\\Users\\demo\\.codex/skills\\codex-ppt",
+    ),
+    makeSkill(
+      "skill-pdf",
+      "pdf-helper",
+      "C:\\Users\\demo\\.codex/skills\\pdf-helper",
+    ),
+  ];
+  await reload();
+  await click("nav button:nth-child(2)");
+  assert.match(find("main").textContent, /codex-ppt/);
+
+  // Open skill drawer -> mounted as sibling of <main>, never inside inert <main>
+  const firstRow = [...document.querySelectorAll("article")].find((el) =>
+    el.textContent.includes("codex-ppt"),
+  );
+  await act(async () => firstRow.click());
+  const overlay = find(".overlay.slide");
+  assert.ok(overlay);
+  assert.equal(find("main").contains(overlay), false);
+  assert.equal(find("main").inert, true);
+  assert.match(find(".drawerbody").textContent, /C:\\Users\\demo\\\.codex\\skills\\codex-ppt/);
+
+  // Open folder button works directly
+  await press("打开技能目录", ".drawer");
+  assert.deepEqual(db.explorerCalls, [{ location: "skill", id: "skill-ppt" }]);
+
+  // Close via X button -> enters is-closing, immediately releases main.inert, unmounts after exit
+  await click('.drawer [aria-label="关闭"]');
+  assert.ok(find(".overlay.slide.is-closing"));
+  assert.equal(find("main").inert, false);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 360));
+  });
+  assert.equal(find(".overlay.slide"), null);
+
+  // Re-open and close via Escape key
+  await act(async () => firstRow.click());
+  assert.ok(find(".overlay.slide"));
+  assert.equal(find("main").inert, true);
+  await act(async () => {
+    window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  assert.ok(find(".overlay.slide.is-closing"));
+  assert.equal(find("main").inert, false);
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 360));
+  });
+  assert.equal(find(".overlay.slide"), null);
+
+  // Re-open, click backdrop to start closing, then immediately click another skill mid-exit
+  await act(async () => firstRow.click());
+  await act(async () => {
+    find(".overlay.slide").dispatchEvent(
+      new window.MouseEvent("mousedown", { bubbles: true }),
+    );
+  });
+  assert.ok(find(".overlay.slide.is-closing"));
+  const secondRow = [...document.querySelectorAll("article")].find((el) =>
+    el.textContent.includes("pdf-helper"),
+  );
+  await act(async () => secondRow.click());
+  assert.equal(find(".overlay.slide.is-closing"), null);
+  assert.match(find(".drawer h2").textContent, /pdf-helper/);
+  assert.equal(find("main").inert, true);
+});
+
+test("AI Skills scan highlights active button without locking Settings radio options", async (t) => {
+  const { db } = await renderApp(t);
+  let resolveScan;
+  db.scanSkillsHandler = () =>
+    new Promise((resolve) => {
+      resolveScan = () => resolve({ skills: [], discovered_roots: [] });
+    });
+
+  await click("nav button:nth-child(2)");
+  const toolbarScan = () =>
+    [...document.querySelectorAll(".skill-toolbar button")].find((b) =>
+      /扫描技能目录|扫描中…/.test(b.textContent),
+    );
+  await act(async () => {
+    toolbarScan().click();
+  });
+  assert.equal(toolbarScan().getAttribute("aria-busy"), "true");
+  assert.equal(toolbarScan().textContent, "扫描中…");
+  assert.ok(toolbarScan().querySelector(".animate-spin"));
+
+  // Switch to Settings while AI Skills scan is still in progress
+  await click("nav button:last-child");
+  const fieldset = find("fieldset.settings");
+  assert.equal(fieldset.disabled, false);
+  const interactiveRadio = find('input[name="installer_mode"][value="Interactive"]');
+  assert.equal(interactiveRadio.disabled, false);
+  await click('input[name="installer_mode"][value="Interactive"]');
+  assert.equal(db.settings.installer_mode, "Interactive");
+  assert.deepEqual(db.saves, ["Interactive"]);
+
+  // Return to AI Skills and settle scan (success + failure both reset cleanly)
+  await click("nav button:nth-child(2)");
+  await act(async () => {
+    resolveScan();
+  });
+  assert.equal(toolbarScan().getAttribute("aria-busy"), null);
+  assert.equal(toolbarScan().textContent, "扫描技能目录");
+  assert.equal(toolbarScan().disabled, false);
+
+  db.scanSkillsHandler = () => Promise.reject(new Error("skills scan boom"));
+  await act(async () => {
+    toolbarScan().click();
+  });
+  assert.equal(toolbarScan().getAttribute("aria-busy"), null);
+  assert.equal(toolbarScan().textContent, "扫描技能目录");
+  assert.equal(toolbarScan().disabled, false);
 });

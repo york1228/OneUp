@@ -152,6 +152,61 @@ command!(open_download_cache_dir(d,app:AppHandle)->(){
     app.opener().open_path(path.to_string_lossy().into_owned(),None::<&str>)?;
     Ok(())
 });
+command!(inspect_npm_package(d,input:String)->oneup_core::npm::NpmInspectPreview{d.inspect_npm(&input).await});
+command!(add_npm_package(d,app:AppHandle,input:String,manager:Option<String>,watch_only:bool)->String{
+    d.add_npm_package(&input,manager,watch_only,&|line|{
+        let _=app.emit("oneup://npm-log",oneup_core::npm::NpmLogEvent{id:"__add__".into(),line});
+    }).await
+});
+command!(upgrade_npm_cli(d,app:AppHandle,id:String,target_version:String)->oneup_core::npm::NpmUpgradeResult{
+    let lock=app.state::<UpdateLock>();
+    let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    let log_id=id.clone();
+    d.upgrade_npm(&id,&target_version,&|line|{
+        let _=app.emit("oneup://npm-log",oneup_core::npm::NpmLogEvent{id:log_id.clone(),line});
+    }).await
+});
+command!(rollback_npm_cli(d,app:AppHandle,id:String,generation:String)->String{
+    let lock=app.state::<UpdateLock>();
+    let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    let log_id=id.clone();
+    d.rollback_npm(&id,&generation,&|line|{
+        let _=app.emit("oneup://npm-log",oneup_core::npm::NpmLogEvent{id:log_id.clone(),line});
+    }).await
+});
+command!(cli_env_status(_d)->Vec<oneup_core::npm::CliEnvItem>{Ok(oneup_core::npm::env_status().await)});
+command!(list_skill_presets(d)->Vec<oneup_core::skills::SkillPresetDir>{Ok(oneup_core::skills::preset_dirs(&d.store.settings()?))});
+command!(scan_skills(d)->oneup_core::skills::SkillScanResult{oneup_core::skills::scan_and_persist(&d.store)});
+command!(list_skills(d)->Vec<oneup_core::skills::SkillView>{oneup_core::skills::list_views(&d.store)});
+command!(check_skills(d)->Vec<oneup_core::skills::SkillView>{
+    let client=d.github()?;
+    oneup_core::skills::check_all(&d.store,&client).await
+});
+command!(check_skill(d,id:String)->oneup_core::skills::SkillCheckRecord{
+    let client=d.github()?;
+    oneup_core::skills::check_skill(&d.store,&client,&id).await
+});
+command!(update_skill(d,app:AppHandle,id:String,force_with_backup:bool)->oneup_core::skills::SkillUpdateResult{
+    let lock=app.state::<UpdateLock>();
+    let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    oneup_core::skills::update_skill(&d.paths,&d.store,&id,force_with_backup).await
+});
+command!(update_all_safe_skills(d,app:AppHandle)->Vec<oneup_core::skills::SkillUpdateResult>{
+    let lock=app.state::<UpdateLock>();
+    let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    oneup_core::skills::update_all_safe(&d.paths,&d.store).await
+});
+command!(skip_skill_update(d,id:String,remote_ref:String)->oneup_core::skills::SkillView{
+    oneup_core::skills::skip_update(&d.store,&id,&remote_ref)
+});
+command!(bind_skill_github(d,id:String,url:String)->oneup_core::skills::SkillView{
+    oneup_core::skills::bind_github_source(&d.store,&id,&url)
+});
+command!(rollback_skill(d,app:AppHandle,id:String,generation:String)->oneup_core::skills::SkillView{
+    let lock=app.state::<UpdateLock>();
+    let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    oneup_core::skills::rollback_skill(&d.store,&id,&generation)
+});
 command!(export_config_file(d,path:PathBuf)->(){
     json_file(&path)?;
     fs::write(path,d.store.export()?)?;
@@ -167,6 +222,12 @@ command!(open_path_in_explorer(d,app:AppHandle,location:String,id:Option<String>
         "logs"=>d.paths.logs,
         "data"=>d.paths.database.parent().unwrap().to_path_buf(),
         "install"=>d.get(&id.unwrap_or_default())?.install_path,
+        "skill"=>oneup_core::skills::strip_verbatim_prefix(
+            &d.store
+                .skill(&id.unwrap_or_default())?
+                .ok_or_else(|| anyhow::anyhow!("找不到该技能，请重新扫描"))?
+                .canonical_path,
+        ),
         "rollback"=>rollback::installer_dir(&d.store,&id.unwrap_or_default())?,
         _=>anyhow::bail!("目录无效"),
     };
@@ -303,7 +364,22 @@ fn main() {
             get_download_cache_status,
             save_download_cache_settings,
             clean_download_cache_now,
-            open_download_cache_dir
+            open_download_cache_dir,
+            inspect_npm_package,
+            add_npm_package,
+            upgrade_npm_cli,
+            rollback_npm_cli,
+            cli_env_status,
+            list_skill_presets,
+            scan_skills,
+            list_skills,
+            check_skills,
+            check_skill,
+            update_skill,
+            update_all_safe_skills,
+            skip_skill_update,
+            bind_skill_github,
+            rollback_skill
         ])
         .run(tauri::generate_context!())
         .expect("OneUp startup failed")
@@ -318,5 +394,13 @@ mod tests {
         assert!(json_file(&path.join("oneup.JSON")).is_ok());
         assert!(json_file(&path.join("oneup.exe")).is_err());
         assert!(json_file(Path::new("relative.json")).is_err());
+    }
+
+    #[tokio::test]
+    async fn background_executes_off_calling_thread_and_formats_errors() {
+        let ok = background(async { Ok::<_, anyhow::Error>(42usize) }).await;
+        assert_eq!(ok.unwrap(), 42);
+        let err = background(async { anyhow::bail!("boom") as Result<()> }).await;
+        assert_eq!(err.unwrap_err(), "boom");
     }
 }

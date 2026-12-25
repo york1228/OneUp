@@ -105,15 +105,17 @@ fieldset:disabled button {
   cursor: default;
   opacity: 0.51;
 }
-button[aria-busy="true"] {
+button[aria-busy="true"],
+button[aria-busy="true"]:disabled {
   opacity: 1;
   border-color: color-mix(in srgb, var(--blue) 45%, var(--border));
   background: var(--tint);
   color: var(--blue);
   cursor: progress;
 }
-button.primary[aria-busy="true"] {
-  opacity: 0.92;
+button.primary[aria-busy="true"],
+button.primary[aria-busy="true"]:disabled {
+  opacity: 0.94;
   background: var(--primary);
   border-color: transparent;
   color: white;
@@ -134,7 +136,7 @@ summary:focus-visible,
   outline: 2px solid var(--blue);
   outline-offset: 2px;
 }
-input:not([type="checkbox"]),
+input:not([type="checkbox"], [type="radio"]),
 select {
   display: block;
   background: var(--surface);
@@ -869,12 +871,39 @@ section + section {
 }
 .overlay {
   position: fixed;
-  z-index: 10;
+  z-index: 40;
   inset: 0;
   background: #09183254;
   display: grid;
   place-items: center;
+}
+.overlay.modal-wrap {
   animation: fade 0.16s ease-out;
+}
+.overlay.slide {
+  display: flex;
+  justify-content: end;
+  opacity: 0;
+  transition: opacity 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity;
+}
+.overlay.slide.is-open {
+  opacity: 1;
+}
+.overlay.slide.is-closing {
+  opacity: 0;
+  pointer-events: none;
+}
+.overlay.slide .drawer {
+  transform: translateX(100%);
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: transform;
+}
+.overlay.slide.is-open .drawer {
+  transform: translateX(0);
+}
+.overlay.slide.is-closing .drawer {
+  transform: translateX(100%);
 }
 .slide {
   display: flex;
@@ -924,7 +953,6 @@ section + section {
 .drawer {
   height: 100%;
   width: min(550px, 66vw);
-  animation: slide 0.2s ease-out;
 }
 .drawerbody {
   padding: 16px 24px 30px;
@@ -1023,7 +1051,7 @@ section + section {
   position: fixed;
   bottom: 22px;
   right: 22px;
-  z-index: 30;
+  z-index: 50;
   display: grid;
   justify-items: end;
   gap: 8px;
@@ -1339,9 +1367,19 @@ section + section {
   gap: 10px;
   padding: 16px;
   cursor: pointer;
+  background: var(--surface);
+  color: var(--ink);
   border: 1px solid var(--border);
   border-radius: 11px;
   font-size: 14px;
+  box-shadow: var(--shadow);
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.install-option strong {
+  color: var(--ink);
 }
 .install-option input {
   accent-color: var(--blue);
@@ -1352,18 +1390,28 @@ section + section {
 }
 .install-option small {
   display: block;
+  color: var(--muted);
   line-height: 1.6;
   margin-top: 5px;
 }
-.install-option:hover {
-  background: var(--hover);
+.install-option:hover:not(:has(:disabled)) {
+  background: color-mix(in srgb, var(--tint) 55%, var(--surface));
+  border-color: color-mix(in srgb, var(--blue) 45%, var(--border));
 }
 .install-option:has(:checked) {
-  background: color-mix(in srgb, var(--blue) 7%, var(--surface));
+  background: color-mix(in srgb, var(--blue) 8%, var(--surface));
   border-color: var(--blue);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--blue) 22%, transparent);
 }
 .install-option:has(:checked) strong {
   color: var(--blue);
+}
+.install-option:has(:disabled) {
+  cursor: not-allowed;
+  opacity: 0.55;
+  background: var(--rail);
+  border-color: var(--line);
+  box-shadow: none;
 }
 .install-option:has(:focus-visible) {
   outline: 2px solid var(--blue);
@@ -2313,4 +2361,234 @@ img.tile {
   background: var(--amber-bg);
   border: 1px solid var(--amber-border);
   color: var(--amber);
+}
+
+/* OneUp v0.3.0 — Agent CLI & AI Skills */
+.skill-toolbar {
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+}
+.skill-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.skill-chip {
+  min-height: 28px;
+  padding: 0 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--surface);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+.skill-chip:hover:not(:disabled) {
+  color: var(--ink);
+  background: var(--hover);
+}
+.skill-chip.active {
+  background: var(--tint);
+  color: var(--blue);
+  border-color: var(--blue);
+  font-weight: 600;
+}
+.skills-gridrow {
+  display: grid;
+  grid-template-columns: minmax(210px, 1.6fr) minmax(120px, 0.9fr) minmax(140px, 1fr) 104px 110px;
+  align-items: center;
+  gap: 12px;
+  padding: 13px 18px;
+}
+.skills-gridrow.legend {
+  padding: 10px 18px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+  background: var(--rail);
+}
+.skill-source-tag,
+.skill-link-tag,
+.skill-tool-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.skill-source-tag {
+  background: var(--tint);
+  color: var(--blue);
+}
+.skill-link-tag {
+  background: var(--success);
+  color: var(--green);
+  border: 1px solid var(--green-border);
+}
+.skill-tool-chip {
+  background: var(--hover);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  font-weight: 500;
+}
+.skill-entry-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.skill-src-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.skill-desc {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.skill-warn-box {
+  margin: 14px 0;
+  padding: 13px 14px;
+  border-radius: 10px;
+  background: var(--amber-bg);
+  border: 1px solid var(--amber-border);
+  color: var(--amber);
+}
+.skill-warn-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-bottom: 5px;
+}
+.skill-warn-box p {
+  margin: 4px 0 6px;
+  font-size: 12.5px;
+}
+.skill-file-list {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+}
+.skill-meta-box,
+.skill-bind-box {
+  margin: 12px 0;
+  padding: 12px 14px;
+}
+.skill-bind-box strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.skill-bind-box input {
+  flex: 1;
+  min-width: 180px;
+}
+.skill-diff {
+  margin: 12px 0;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+}
+.skill-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 11px;
+  background: var(--rail);
+  border-bottom: 1px solid var(--line);
+  font-weight: 600;
+  color: var(--muted);
+}
+.skill-diff-body {
+  max-height: 240px;
+  overflow: auto;
+}
+.skill-diff-line {
+  padding: 1px 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.skill-diff-line.add {
+  background: var(--success);
+  color: var(--green);
+}
+.skill-diff-line.del {
+  background: rgba(188, 53, 70, 0.12);
+  color: var(--red);
+}
+.skill-diff-line.meta {
+  color: var(--blue);
+  background: var(--tint);
+}
+.skill-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.skill-entry-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.npm-term {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: #0f172a;
+  color: #cbd5e1;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  line-height: 1.5;
+  max-height: 170px;
+  overflow-y: auto;
+  user-select: text;
+}
+.npm-term .cmd {
+  color: #93c5fd;
+}
+.npm-term .ok {
+  color: #34d399;
+}
+.skill-preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 10px 0;
+}
+.skill-preset-row {
+  cursor: pointer;
+}
+.cli-env-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.cli-env-item {
+  padding: 11px 13px;
+  border-radius: 10px;
+  background: var(--rail);
+  border: 1px solid var(--line);
+}
+.cli-env-item small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }

@@ -26,6 +26,7 @@ import {
   ScanLine,
   Search,
   Settings2,
+  Sparkles,
   Sun,
   X,
 } from "lucide-react";
@@ -39,10 +40,12 @@ import {
   type Row,
   type Quota,
   type Run,
+  type SkillView,
 } from "./api";
 import { modes, sections, filters, stages, statuses } from "./zh";
 import {
   abnormal,
+  isAgentCli,
   selection,
   held,
   totals,
@@ -54,8 +57,19 @@ import {
   summary,
   reason,
 } from "./state";
-import { ReleaseBody, Details, Editor, Overlay } from "./overlays";
+import {
+  ReleaseBody,
+  Details,
+  Editor,
+  Overlay,
+  useAnimatedPresence,
+} from "./overlays";
 import { SettingsPage } from "./settings";
+import {
+  SkillDrawer,
+  SkillsPage,
+  safeUpdatableSkills,
+} from "./SkillsPage";
 import { InstallModePicker } from "./InstallModePicker";
 import { WelcomeArt } from "./welcome";
 import {
@@ -89,7 +103,7 @@ const empty: Bootstrap = {
   },
   token_saved: false,
 };
-const icons = [CloudDownload, Settings2];
+const icons = [CloudDownload, Sparkles, Settings2];
 const themes = ["system", "light", "dark"] as const;
 function ToastItem({
   item,
@@ -283,6 +297,8 @@ export function App() {
     return () => clearInterval(timer);
   }, [quota.retry_at, paused]);
   const [busy, mark] = useState(""),
+    [skillsBusy, markSkills] = useState(""),
+    [settingsBusy, markSettings] = useState(""),
     [error, warn] = useState(false),
     [toasts, setToasts] = useState<Toast[]>([]);
   const serial = useRef(0);
@@ -348,43 +364,65 @@ export function App() {
     return () => clearInterval(timer);
   }, [downloading, meter]);
   const [drawer, select] = useState(""),
-    [edit, modal] = useState<Edit>();
-  const lock = useRef(false);
-  const run: Run = async (label, fn) => {
-    if (lock.current) return;
-    lock.current = true;
-    mark(label);
-
+    [edit, modal] = useState<Edit>(),
+    [skills, setSkills] = useState<SkillView[]>([]),
+    [skillDrawer, setSkillDrawer] = useState("");
+  const refreshSkills = async () => {
     try {
-      const msg = await fn();
-      if (msg) {
-        warn(false);
-        say(msg);
-      }
-    } catch (e) {
-      warn(true);
-      say(String(e), true);
-    } finally {
-      if (
-        isTauri() &&
-        ["更新", "检查 OneUp 更新", "升级", "连接 GitHub", "回退"].includes(
-          label,
-        )
-      ) {
-        await api
-          .quota()
-          .then(rate)
-          .catch(() => {});
-      }
-      lock.current = false;
-      mark("");
+      const list = await api.listSkills();
+      setSkills(list);
+    } catch {
+      // Keep UI responsive when skills haven't been scanned yet.
     }
   };
+  const skillUpdatesCount = safeUpdatableSkills(skills).length;
+  const lock = useRef(false);
+  const skillsLock = useRef(false);
+  const settingsLock = useRef(false);
+  const makeRunner =
+    (
+      domainLock: React.MutableRefObject<boolean>,
+      setDomainBusy: (label: string) => void,
+    ): Run =>
+    async (label, fn) => {
+      if (domainLock.current) return;
+      domainLock.current = true;
+      setDomainBusy(label);
+
+      try {
+        const msg = await fn();
+        if (msg) {
+          warn(false);
+          say(msg);
+        }
+      } catch (e) {
+        warn(true);
+        say(String(e), true);
+      } finally {
+        if (
+          isTauri() &&
+          ["更新", "检查 OneUp 更新", "升级", "连接 GitHub", "回退"].includes(
+            label,
+          )
+        ) {
+          await api
+            .quota()
+            .then(rate)
+            .catch(() => {});
+        }
+        domainLock.current = false;
+        setDomainBusy("");
+      }
+    };
+  const run = makeRunner(lock, mark);
+  const runSkills = makeRunner(skillsLock, markSkills);
+  const runSettings = makeRunner(settingsLock, markSettings);
   async function refresh() {
     const boot = await api.boot();
     set(boot);
     if (boot.quota) rate(boot.quota);
     load(true);
+    void refreshSkills();
   }
   useEffect(() => {
     if (!isTauri()) {
@@ -411,6 +449,7 @@ export function App() {
       set(boot);
       if (boot.quota) rate(boot.quota);
       load(true);
+      void refreshSkills();
     });
     const closing = listen("oneup://busy", () => {
       warn(false);
@@ -537,7 +576,7 @@ export function App() {
   };
   const jumpToToken = () => {
     void run("打开 GitHub", () => api.external(PREFILLED_TOKEN_URL));
-    go(1);
+    go(2);
     setTimeout(() => {
       const section = document.getElementById("github-token");
       section?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -560,13 +599,20 @@ export function App() {
     });
   };
   const current = apps.find((r) => r.binding.id === drawer);
+  const currentSkill = skills.find((s) => s.id === skillDrawer);
+  const appDrawerState = useAnimatedPresence(
+    current && !edit ? current : null,
+  );
+  const skillDrawerState = useAnimatedPresence(currentSkill ?? null);
   const disabled = !!busy;
+  const skillsDisabled = !!skillsBusy;
+  const settingsDisabled = !!settingsBusy;
   const setInstallerMode = (
     installer_mode: Bootstrap["settings"]["installer_mode"],
   ) => {
     const previous = data.settings;
     if (installer_mode === previous.installer_mode) return;
-    void run("保存设置", async () => {
+    void runSettings("保存设置", async () => {
       const settings = { ...previous, installer_mode };
       set((old) => ({ ...old, settings }));
       try {
@@ -775,6 +821,7 @@ export function App() {
                 <Icon size={18} />
                 {name}
                 {i === 0 && updates.length > 0 && <b>{updates.length}</b>}
+                {i === 1 && skillUpdatesCount > 0 && <b>{skillUpdatesCount}</b>}
               </button>
             );
           })}
@@ -791,7 +838,7 @@ export function App() {
           </button>
           <InstallModePicker
             value={data.settings.installer_mode}
-            disabled={disabled || !loaded}
+            disabled={settingsDisabled || !loaded}
             onChange={setInstallerMode}
           />
           <div className="theme">
@@ -832,7 +879,9 @@ export function App() {
             <p>
               {page === 0
                 ? apps.length + " 款软件" + (time ? " · 最近检查 " + time : "")
-                : "管理下载、扫描与网络连接"}
+                : page === 1
+                  ? `${skills.length} 个技能 · 软链接自动去重，本地改动受保护`
+                  : "管理下载、扫描与网络连接"}
             </p>
           </div>
           {page === 0 && (
@@ -1194,7 +1243,10 @@ export function App() {
                             }
                           />
                         )}
-                        <div className="identity" title={b.repository}>
+                        <div
+                          className="identity"
+                          title={b.npm_package ?? b.repository}
+                        >
                           <Tile name={b.name} src={images[imageKey(b)]} />
                           <span>
                             <span className="nameplate">
@@ -1202,8 +1254,16 @@ export function App() {
                               {!b.verified && (
                                 <span className="fresh">新发现</span>
                               )}
+                              {isAgentCli(r) && (
+                                <span className="skill-source-tag">
+                                  Agent CLI
+                                </span>
+                              )}
+                              {b.source_kind === "npm" && (
+                                <span className="skill-link-tag">免额度</span>
+                              )}
                             </span>
-                            <small>{b.repository}</small>
+                            <small>{b.npm_package ?? b.repository}</small>
                           </span>
                         </div>
                         <div>
@@ -1245,7 +1305,11 @@ export function App() {
                                   </>
                                 )}
                               </div>
-                              <small>{modes[b.mode]}</small>
+                              <small>
+                                {b.source_kind === "npm"
+                                  ? (b.package_manager ?? "npm") + " 全局"
+                                  : modes[b.mode]}
+                              </small>
                             </>
                           )}
                         </div>
@@ -1424,19 +1488,38 @@ export function App() {
               </details>
             )}
           </>
+        ) : page === 1 ? (
+          <SkillsPage
+            skills={skills}
+            busy={skillsBusy}
+            disabled={skillsDisabled}
+            onSelect={setSkillDrawer}
+            onRefresh={refreshSkills}
+            run={runSkills}
+          />
         ) : (
           <SettingsPage
             checkSelf={checkSelf}
             setInstallerMode={setInstallerMode}
             showNotes={() => showNotes(true)}
             showOnboarding={() => showOnboarding(true)}
-            onOpenApp={(id) => {
+            onOpenApp={(id, kind) => {
+              if (kind === "skill") {
+                go(1);
+                setSkillDrawer(id);
+                return;
+              }
               go(0);
               filter(0);
               search("");
               select(id);
             }}
-            {...{ data, run, rate, quota, refresh, disabled }}
+            data={data}
+            run={runSettings}
+            rate={rate}
+            quota={quota}
+            refresh={refresh}
+            disabled={settingsDisabled}
             onImport={() => {
               inbox([]);
               progress({});
@@ -1445,68 +1528,103 @@ export function App() {
           />
         )}
       </main>
-      {current && !edit && (
+      {appDrawerState.mounted && appDrawerState.item && (
         <Details
-          checking={busy === "检查 " + drawer}
+          checking={busy === "检查 " + appDrawerState.item.binding.id}
+          closing={appDrawerState.closing}
+          phaseClass={appDrawerState.phaseClass}
+          onTransitionEnd={appDrawerState.finishExit}
           icon={
             <Tile
-              name={current.binding.name}
-              src={images[imageKey(current.binding)]}
+              name={appDrawerState.item.binding.name}
+              src={images[imageKey(appDrawerState.item.binding)]}
             />
           }
-          key={current.binding.id}
-          row={current}
-          event={lastEvent(current, events[drawer])}
+          key={appDrawerState.item.binding.id}
+          row={appDrawerState.item}
+          event={lastEvent(
+            appDrawerState.item,
+            events[appDrawerState.item.binding.id],
+          )}
           onClose={() => select("")}
-          onSeen={() => markSeen(drawer)}
+          onSeen={() => markSeen(appDrawerState.item!.binding.id)}
           onInstall={() => {
+            const repo = appDrawerState.item!.binding.repository;
             select("");
             modal({
               tab: "github",
-              initial: { repository: current.binding.repository },
+              initial: { repository: repo },
             });
           }}
-          onEdit={() => editRow(drawer)}
-          onCheck={() => check(drawer)}
-          paused={!filesAllowed(current)}
-          checkBlocked={!canCheck(current, quota, now)}
+          onEdit={() => editRow(appDrawerState.item!.binding.id)}
+          onCheck={() => check(appDrawerState.item!.binding.id)}
+          paused={!filesAllowed(appDrawerState.item)}
+          checkBlocked={!canCheck(appDrawerState.item, quota, now)}
           onPublic={() =>
             run("设置检查方式", async () => {
+              const target = appDrawerState.item!;
               await api.publicWeb(
-                [current.binding.repository],
-                current.web_access === "Disabled",
+                [target.binding.repository],
+                target.web_access === "Disabled",
               );
               await refresh();
             })
           }
-          onVerify={() => verify([current])}
+          onVerify={() => verify([appDrawerState.item!])}
           onIgnore={() =>
-            ignore(current.binding.executable, current.binding.name)
+            ignore(
+              appDrawerState.item!.binding.executable,
+              appDrawerState.item!.binding.name,
+            )
           }
-          reviewing={reviewing.includes(drawer)}
+          reviewing={reviewing.includes(appDrawerState.item.binding.id)}
           wait={wait}
-          onForce={() => review([current])}
-          onUpdate={() => update([current])}
+          onForce={() => review([appDrawerState.item!])}
+          onUpdate={() => update([appDrawerState.item!])}
           onRollback={async () => {
+            const targetId = appDrawerState.item!.binding.id;
             progress((old) =>
               Object.fromEntries(
-                Object.entries(old).filter(([id]) => id !== drawer),
+                Object.entries(old).filter(([id]) => id !== targetId),
               ),
             );
             await refresh();
           }}
-          onSave={(b) => run("保存", () => bind(b, drawer))}
+          onSave={(b) =>
+            run("保存", () => bind(b, appDrawerState.item!.binding.id))
+          }
           onRemove={() =>
             run("移除", async () => {
-              await api.remove(drawer);
+              const target = appDrawerState.item!;
+              await api.remove(target.binding.id);
               select("");
               await refresh();
-              return current.binding.watch
+              return target.binding.watch
                 ? "已取消关注"
                 : "已从列表移除，软件仍保留在本机";
             })
           }
           {...{ disabled, run }}
+        />
+      )}
+      {skillDrawerState.mounted && skillDrawerState.item && (
+        <SkillDrawer
+          key={skillDrawerState.item.id}
+          skill={skillDrawerState.item}
+          busy={skillsBusy}
+          disabled={skillsDisabled}
+          closing={skillDrawerState.closing}
+          phaseClass={skillDrawerState.phaseClass}
+          onTransitionEnd={skillDrawerState.finishExit}
+          onOpenDir={(id) => {
+            void api.explorer("skill", id).catch((e) => {
+              warn(true);
+              say(String(e), true);
+            });
+          }}
+          run={runSkills}
+          onClose={() => setSkillDrawer("")}
+          onUpdated={refreshSkills}
         />
       )}
       {edit && (

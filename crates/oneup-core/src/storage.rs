@@ -1,10 +1,12 @@
 mod github;
 mod rollback;
 mod secrets;
+mod v030;
 pub(crate) use rollback::*;
 pub use secrets::*;
+pub use v030::{NpmCacheEntry, NpmRollbackRecord};
 
-use crate::{InstallMode, scanner::App, source::valid_repo};
+use crate::{InstallMode, SourceKind, scanner::App, source::valid_repo};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,14 @@ pub struct ManagedApp {
     pub verified: bool,
     #[serde(default, skip_serializing)]
     pub evidence: Vec<(String, String)>,
+    #[serde(default)]
+    pub source_kind: SourceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npm_package: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_manager: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_command: Option<String>,
 }
 pub(crate) fn release_link(repo: &str, tag: &str) -> String {
     if tag.is_empty() {
@@ -139,16 +149,106 @@ impl ManagedApp {
             confidence: "High".into(),
             verified: true,
             evidence: vec![],
+            source_kind: SourceKind::Github,
+            npm_package: None,
+            package_manager: None,
+            cli_command: None,
+        };
+        app.validate()?;
+        Ok(app)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn npm(
+        name: String,
+        npm_package: String,
+        package_manager: String,
+        executable: PathBuf,
+        install_path: PathBuf,
+        cli_command: Option<String>,
+        github_repo: Option<String>,
+        watch: Option<Watch>,
+    ) -> Result<Self> {
+        let repository = github_repo.filter(|r| valid_repo(r)).unwrap_or_else(|| {
+            let slug = npm_package
+                .replace('@', "")
+                .replace('/', "-")
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_' || *c == '.')
+                .collect::<String>();
+            let slug = if slug.is_empty() { "pkg".into() } else { slug };
+            format!("npm/{slug}")
+        });
+        let app = Self {
+            watch,
+            id: Uuid::new_v4().to_string(),
+            name,
+            executable,
+            install_path,
+            mode: InstallMode::SingleBinaryCli,
+            repository,
+            asset_pattern: None,
+            asset_rule: None,
+            include_prerelease: false,
+            skipped_tag: None,
+            preserve_patterns: vec![],
+            last_known_version: None,
+            confidence: "High".into(),
+            verified: true,
+            evidence: vec![("npm".into(), npm_package.clone())],
+            source_kind: SourceKind::Npm,
+            npm_package: Some(npm_package),
+            package_manager: Some(package_manager),
+            cli_command,
         };
         app.validate()?;
         Ok(app)
     }
     pub fn validate(&self) -> Result<()> {
-        ensure!(valid_repo(&self.repository), "Invalid owner/repo");
         ensure!(
             !self.id.is_empty() && !self.name.trim().is_empty(),
             "Missing identity"
         );
+        if self.source_kind == SourceKind::Npm {
+            let pkg = self
+                .npm_package
+                .as_deref()
+                .context("Missing npm package name")?;
+            crate::npm::validate_package_name(pkg)?;
+            if let Some(pm) = &self.package_manager {
+                ensure!(
+                    matches!(pm.as_str(), "npm" | "pnpm" | "bun"),
+                    "Unsupported package manager"
+                );
+            }
+            if self.watch.is_some() {
+                ensure!(
+                    self.executable.as_os_str().is_empty()
+                        && self.install_path.as_os_str().is_empty(),
+                    "Invalid npm subscription"
+                );
+                return Ok(());
+            }
+            ensure!(
+                self.install_path.is_absolute()
+                    && !self
+                        .install_path
+                        .components()
+                        .any(|c| matches!(c, std::path::Component::ParentDir)),
+                "Invalid npm install_path"
+            );
+            if !self.executable.as_os_str().is_empty() {
+                ensure!(
+                    self.executable.is_absolute()
+                        && !self
+                            .executable
+                            .components()
+                            .any(|c| matches!(c, std::path::Component::ParentDir)),
+                    "Invalid npm executable path"
+                );
+            }
+            return Ok(());
+        }
+        ensure!(valid_repo(&self.repository), "Invalid owner/repo");
         if let Some(w) = &self.watch {
             ensure!(
                 self.executable.as_os_str().is_empty()
@@ -239,6 +339,10 @@ pub struct Settings {
     pub download_cache_dir: Option<String>,
     pub installer_mode: InstallerExecutionMode,
     pub auto_clean_downloads: bool,
+    #[serde(default)]
+    pub skill_presets_disabled: Vec<String>,
+    #[serde(default)]
+    pub skill_custom_dirs: Vec<PathBuf>,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -252,6 +356,8 @@ impl Default for Settings {
             download_cache_dir: None,
             installer_mode: InstallerExecutionMode::Silent,
             auto_clean_downloads: true,
+            skill_presets_disabled: vec![],
+            skill_custom_dirs: vec![],
         }
     }
 }
@@ -262,6 +368,9 @@ impl Settings {
         }
         if let Some(path) = &self.download_cache_dir {
             crate::updater::cache::validate_path(Path::new(path))?;
+        }
+        for path in &self.skill_custom_dirs {
+            crate::updater::cache::validate_path(path)?;
         }
         for p in &self.exclude_patterns {
             glob::Pattern::new(p)?;
@@ -329,12 +438,34 @@ fn json(value: impl Serialize) -> Result<String> {
 fn save(c: &Connection, a: &ManagedApp) -> Result<()> {
     a.validate()?;
     let (owner, repo) = a.repository.split_once('/').unwrap();
+    let exec_key = if a.source_kind == SourceKind::Npm {
+        let pkg = a.npm_package.as_deref().unwrap_or("").to_ascii_lowercase();
+        if a.watch.is_some() {
+            format!("npm-watch:{pkg}")
+        } else if !a.executable.as_os_str().is_empty() {
+            a.executable.to_str().context("Invalid path")?.to_owned()
+        } else {
+            format!(
+                "npm:{pkg}:{}",
+                a.install_path.to_string_lossy().to_ascii_lowercase()
+            )
+        }
+    } else if a.watch.is_some() {
+        format!("watch:{}", a.repository.to_ascii_lowercase())
+    } else {
+        a.executable.to_str().context("Invalid path")?.to_owned()
+    };
+    let source_kind_str = match a.source_kind {
+        SourceKind::Github => "github",
+        SourceKind::Npm => "npm",
+    };
     c.execute(
         "INSERT INTO managed_apps(
             id,name,repo_owner,repo_name,install_mode,install_path,executable_path,
             asset_pattern,variant_rule,include_prerelease,skipped_version,
-            preserve_patterns,last_known_version,confidence,evidence_json,verified,watch_json)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            preserve_patterns,last_known_version,confidence,evidence_json,verified,watch_json,
+            source_kind,npm_package,package_manager,cli_command)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
             name=excluded.name, repo_owner=excluded.repo_owner, repo_name=excluded.repo_name,
             install_mode=excluded.install_mode, install_path=excluded.install_path,
@@ -342,7 +473,9 @@ fn save(c: &Connection, a: &ManagedApp) -> Result<()> {
             variant_rule=excluded.variant_rule, include_prerelease=excluded.include_prerelease,
             skipped_version=excluded.skipped_version, preserve_patterns=excluded.preserve_patterns,
             last_known_version=excluded.last_known_version, confidence=excluded.confidence,
-            evidence_json=excluded.evidence_json, verified=excluded.verified, watch_json=excluded.watch_json, updated_at=unixepoch()",
+            evidence_json=excluded.evidence_json, verified=excluded.verified, watch_json=excluded.watch_json,
+            source_kind=excluded.source_kind, npm_package=excluded.npm_package,
+            package_manager=excluded.package_manager, cli_command=excluded.cli_command, updated_at=unixepoch()",
         params![
             a.id,
             a.name,
@@ -351,7 +484,7 @@ fn save(c: &Connection, a: &ManagedApp) -> Result<()> {
             format!("{:?}", a.mode),
             a.install_path.to_str(),
             // The legacy UNIQUE NOT NULL column doubles as a subscription key only in SQLite.
-            if a.watch.is_some(){format!("watch:{}",a.repository.to_ascii_lowercase())}else{a.executable.to_str().context("Invalid path")?.to_owned()},
+            exec_key,
             a.asset_pattern,
             json(&a.asset_rule)?,
             a.include_prerelease,
@@ -359,7 +492,13 @@ fn save(c: &Connection, a: &ManagedApp) -> Result<()> {
             json(&a.preserve_patterns)?,
             a.last_known_version,
             a.confidence,
-            json(&a.evidence)?, a.verified, a.watch.as_ref().map(json).transpose()?
+            json(&a.evidence)?,
+            a.verified,
+            a.watch.as_ref().map(json).transpose()?,
+            source_kind_str,
+            a.npm_package,
+            a.package_manager,
+            a.cli_command
         ],
     )?;
     Ok(())
@@ -384,6 +523,7 @@ impl StateStore {
         if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('managed_apps') WHERE name='watch_json')",[],|r|r.get::<_,bool>(0))?{
             tx.execute_batch("ALTER TABLE managed_apps ADD COLUMN watch_json TEXT")?;
         }
+        Self::migrate_v030(&tx)?;
         tx.commit()?;
         Ok(Self(Arc::new(Mutex::new(c)), Arc::default()))
     }
@@ -454,7 +594,8 @@ impl StateStore {
         let mut stmt = c.prepare(
             "SELECT id,name,repo_owner||'/'||repo_name,install_mode,install_path,executable_path,
                     asset_pattern,variant_rule,include_prerelease,skipped_version,
-                    preserve_patterns,last_known_version,confidence,evidence_json,verified,watch_json
+                    preserve_patterns,last_known_version,confidence,evidence_json,verified,watch_json,
+                    source_kind,npm_package,package_manager,cli_command
              FROM managed_apps
              WHERE NOT EXISTS (SELECT 1 FROM ignored_apps WHERE identifier=executable_path)
              ORDER BY name,id",
@@ -467,16 +608,24 @@ impl StateStore {
                 .get::<_, Option<String>>(15)?
                 .map(|v| serde_json::from_str(&v))
                 .transpose()?;
+            let source_kind = match r.get::<_, Option<String>>(16)?.as_deref() {
+                Some("npm") => SourceKind::Npm,
+                _ => SourceKind::Github,
+            };
+            let exec_raw = parse(5)?;
             apps.push(ManagedApp {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 repository: r.get(2)?,
                 mode: serde_json::from_value(parse(3)?.into())?,
                 install_path: parse(4)?.into(),
-                executable: if watch.is_some() {
+                executable: if watch.is_some()
+                    || exec_raw.starts_with("npm:")
+                    || exec_raw.starts_with("npm-watch:")
+                {
                     PathBuf::new()
                 } else {
-                    parse(5)?.into()
+                    exec_raw.into()
                 },
                 watch,
                 asset_pattern: r.get(6)?,
@@ -488,6 +637,10 @@ impl StateStore {
                 confidence: r.get(12)?,
                 evidence: serde_json::from_str(&parse(13)?)?,
                 verified: r.get(14)?,
+                source_kind,
+                npm_package: r.get(17)?,
+                package_manager: r.get(18)?,
+                cli_command: r.get(19)?,
             });
         }
         Ok(apps)
@@ -562,6 +715,7 @@ impl StateStore {
                  SELECT repo_key FROM github_checks UNION SELECT repo_key FROM etag_cache",
                 [],
             )?;
+            tx.execute("DELETE FROM npm_cache", [])?;
         }
         tx.commit()?;
         Ok(())
@@ -594,6 +748,7 @@ impl StateStore {
              SELECT repo_key FROM github_checks UNION SELECT repo_key FROM etag_cache",
             [],
         )?;
+        self.db().execute("DELETE FROM npm_cache", [])?;
         Ok(())
     }
     pub fn export(&self) -> Result<String> {

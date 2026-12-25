@@ -1,8 +1,8 @@
 export const highlights = [
-  "点击「关注 / 安装」，粘贴 GitHub 链接就能关注新发布。即使项目没有 Windows 安装包，也可以查看发布说明、标记已读。",
-  "「仅关注」列表里的项目不会参与全部更新。想在本机使用时，可从详情页直接转到安装。",
-  "新装软件默认弹出向导。选择静默安装后可指定位置，无法确认支持时会停止安装。已有软件仍按原设置更新。",
-  "设置里可选「默认新装目录」，便携版、命令行工具和静默新装都会建议使用对应的项目子目录。",
+  "「我的软件」现已支持识别并追踪本机 npm / pnpm / bun 全局安装的 Agent CLI（Claude Code、Codex CLI、Gemini CLI、OpenCode 等），直连 npm 源查更新，不消耗 GitHub API 额度。",
+  "Agent CLI 支持通过原包管理器精准升级、实时查看终端日志与一键回退到上一版本，也可与桌面软件一起批量更新。",
+  "新增独立「AI Skills」技能库页签：自动扫描多个工具目录、解析 SKILL.md 并合并软链接共享目录，支持 Git、清单与手动关联 GitHub 三种更新来源。",
+  "更新 AI Skills 前提供三重安全保护：拦截本地修改并支持「先留备份再覆盖」或「跳过此次」、展示精简增删 Diff 预览、自动保留 14 天回退快照。",
 ];
 export function shouldShowOnboarding(
   onboardingSeen: boolean | null | undefined,

@@ -34,6 +34,21 @@ export function abnormal(row: Row, event?: Progress) {
         ].includes(row.report.status)))
   );
 }
+export function formatLocalPath(path: string): string {
+  if (!path) return "";
+  const stripped = path
+    .replace(/^\\\\\?\\UNC\\/i, "\\\\")
+    .replace(/^\\\\\?\\/, "");
+  if (/^[a-zA-Z]:[\\/]/.test(stripped) || stripped.startsWith("\\\\")) {
+    return stripped.replace(/\//g, "\\");
+  }
+  return stripped;
+}
+
+export const isAgentCli = (row: Row) =>
+  row.binding?.source_kind === "npm" ||
+  row.binding?.mode === "SingleBinaryCli";
+
 // Verification is independent of update availability. One row may need both.
 export function matches(row: Row, event: Progress | undefined, tab: number) {
   switch (tab) {
@@ -51,6 +66,10 @@ export function matches(row: Row, event: Progress | undefined, tab: number) {
       return !!row.binding?.watch;
     case 4:
       return abnormal(row, event);
+    case 6:
+      return isAgentCli(row);
+    case 7:
+      return !isAgentCli(row) && !row.binding?.watch;
     default:
       return true;
   }

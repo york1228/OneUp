@@ -1,15 +1,18 @@
 import type { Row, Quota } from "./api";
 
 export const canCheck = (r: Row, q: Quota, now: number) =>
+  r.binding?.source_kind === "npm" ||
   (q.retry_at ?? 0) <= now ||
   ((q.web_retry_at ?? (q.secondary ? q.retry_at : 0) ?? 0) <= now &&
     r.web_access === "Public");
 export const needsPackage = (r: Row) =>
+  r.binding?.source_kind !== "npm" &&
   r.version_only &&
   r.report.status === "UpdateAvailable" &&
   !!r.report.latest &&
   ["Checked", "Cached"].includes(r.check_state);
 export const canUseFiles = (r: Row, q: Quota, now: number) =>
+  r.binding?.source_kind === "npm" ||
   (q.retry_at ?? 0) <= now ||
   (q.remaining === 0 &&
     canCheck(r, q, now) &&

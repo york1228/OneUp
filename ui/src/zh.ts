@@ -5,8 +5,17 @@ export const modes: Record<Mode, string> = {
   Portable: "便携版",
   SingleBinaryCli: "命令行工具",
 };
-export const sections = ["我的软件", "设置"];
-export const filters = ["全部", "可更新", "待核对", "已最新", "异常", "仅关注"];
+export const sections = ["我的软件", "AI Skills", "设置"];
+export const filters = [
+  "全部",
+  "可更新",
+  "待核对",
+  "已最新",
+  "异常",
+  "仅关注",
+  "Agent & CLI",
+  "桌面软件",
+];
 export const statuses: Record<Status, string> = {
   Scanned: "待检查",
   UpdateAvailable: "可更新",

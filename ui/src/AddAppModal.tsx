@@ -660,7 +660,7 @@ export function GitHubInstallPanel({
   );
 }
 
-export type AddModalMode = "github" | "manual";
+export type AddModalMode = "github" | "npm" | "manual";
 
 export function pickInitialAddMode(initial?: Partial<Binding>): AddModalMode {
   return initial?.path ? "manual" : "github";
