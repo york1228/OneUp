@@ -69,7 +69,7 @@ export type Detail = {
     to_version: string;
     asset_name: string;
     checksum_status: string;
-    outcome: "PlanChanged" | "Succeeded" | "RolledBack" | "Failed";
+    outcome: "PlanChanged" | "Succeeded" | "RolledBack" | "ManualRollback" | "Failed";
     message: string;
     finished_at: number;
   }[];
@@ -83,7 +83,84 @@ export type RollbackResult =
   | { status: "Completed"; version: string }
   | { status: "ConfirmUninstall"; installer: string; confirmation: string }
   | { status: "Interrupted"; installer: string; reason: string };
-export type RollbackUsage = { app_count: number; size_bytes: number };
+export type RollbackBackupItem = {
+  app_id: string;
+  app_name: string;
+  from_version: string;
+  to_version: string;
+  size_bytes: number;
+  expires_at: number;
+};
+export type RollbackUsage = {
+  app_count: number;
+  size_bytes: number;
+  items?: RollbackBackupItem[];
+};
+export type ChecksumState =
+  | "OfficialDigest"
+  | "ManifestMatched"
+  | "Missing"
+  | "Ambiguous";
+export type InstallCandidate = {
+  name: string;
+  mode: Mode;
+  recommended: boolean;
+  label: string;
+  arch: string;
+  checksum: ChecksumState;
+  checksum_note: string;
+  digest: string | null;
+  checksum_candidates: [string, string | null][];
+};
+export type LocalInstallState =
+  | { status: "NotInstalled" }
+  | { status: "UpToDate"; app_id: string; name: string; local_version: string; verified: boolean }
+  | {
+      status: "UpdateAvailable";
+      app_id: string;
+      name: string;
+      local_version: string;
+      latest_version: string;
+      verified: boolean;
+    }
+  | {
+      status: "Ahead";
+      app_id: string;
+      name: string;
+      local_version: string;
+      latest_version: string;
+      verified: boolean;
+    }
+  | { status: "InstalledUnknownVersion"; app_id: string; name: string; verified: boolean };
+export type GitHubInstallPreview = {
+  repository: string;
+  repo_name: string;
+  tag_name: string;
+  release_url: string;
+  published_at: string | null;
+  release_notes: string;
+  default_install_dir: string;
+  local_state: LocalInstallState;
+  candidates: InstallCandidate[];
+  used_web_fallback: boolean;
+};
+export type InstallRequest = {
+  url: string;
+  asset_name: string;
+  mode: Mode;
+  install_dir: string | null;
+  display_name: string | null;
+};
+export type InstallResult = {
+  app_id: string;
+  name: string;
+  version: string;
+  executable: string;
+  mode: Mode;
+  registered: boolean;
+  message: string;
+  cleaned_bytes: number;
+};
 export type Quota = {
   remaining: number | null;
   limit: number | null;
@@ -229,6 +306,10 @@ export const api = {
       id,
       binding,
     }),
+  inspectGitHub: (url: string) =>
+    invoke<GitHubInstallPreview>("inspect_github_install", { url }),
+  installFromGitHub: (request: InstallRequest) =>
+    invoke<InstallResult>("install_from_github_release", { request }),
   remove: (id: string) => invoke<boolean>("remove_managed_app", { id }),
   check: (id?: string, force = false) =>
     id === undefined

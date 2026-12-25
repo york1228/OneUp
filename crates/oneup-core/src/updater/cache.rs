@@ -51,7 +51,7 @@ fn linked(m: &fs::Metadata) -> bool {
     m.is_symlink()
 }
 
-pub(super) fn directory(path: &Path, create: bool) -> Result<bool> {
+pub(crate) fn directory(path: &Path, create: bool) -> Result<bool> {
     // Inspect existing ancestors before creating anything. Never follow a
     // user-provided junction, including one replacing the cache root.
     for dir in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
@@ -84,7 +84,7 @@ fn base(paths: &AppPaths, s: &Settings) -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| paths.tmp.clone())
 }
-pub(super) fn root(paths: &AppPaths, s: &Settings) -> Result<PathBuf> {
+pub(crate) fn root(paths: &AppPaths, s: &Settings) -> Result<PathBuf> {
     let path = base(paths, s).join(".oneup-cache");
     directory(&path, true).context("无法创建下载缓存目录")?;
     Ok(path)
@@ -231,7 +231,7 @@ fn fragment(value: &str) -> String {
         .trim_matches('.')
         .to_owned()
 }
-pub(super) fn retain(
+pub(crate) fn retain(
     root: &Path,
     package: &Path,
     app: &str,
@@ -261,7 +261,7 @@ pub(super) fn retain(
     file.keep()?;
     Ok(())
 }
-pub(super) fn finish(job: &Path) -> Result<u64> {
+pub(crate) fn finish(job: &Path) -> Result<u64> {
     let mut usage = Usage::default();
     directory(job, false)?;
     walk(job, true, &mut usage)?;

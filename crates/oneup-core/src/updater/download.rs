@@ -43,7 +43,7 @@ fn is_sidecar_for_other_asset(r: &Release, candidate_lower: &str, asset_lower: &
         || SIDE_EXTS.iter().any(|ext| base.ends_with(ext))
 }
 
-pub(super) fn candidates(r: &Release, name: &str) -> Result<Vec<(String, Option<String>)>> {
+pub(crate) fn candidates(r: &Release, name: &str) -> Result<Vec<(String, Option<String>)>> {
     let asset_lower = name.to_lowercase();
     let prefix = format!("{asset_lower}.sha256");
     let mut found: Vec<_> = r
@@ -105,7 +105,7 @@ pub(super) fn candidates(r: &Release, name: &str) -> Result<Vec<(String, Option<
         .collect()
 }
 
-pub(super) fn digest(release: &Release, name: &str) -> Result<Option<String>> {
+pub(crate) fn digest(release: &Release, name: &str) -> Result<Option<String>> {
     let mut assets = release
         .assets
         .iter()
@@ -188,7 +188,7 @@ impl Engine<'_> {
         );
         Ok(response)
     }
-    pub(super) async fn download(
+    pub(crate) async fn download(
         &self,
         a: &ManagedApp,
         p: &UpdatePlan,

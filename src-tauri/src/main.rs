@@ -85,6 +85,14 @@ command!(set_public_web(d,repositories:Vec<String>,enabled:bool)->(){d.set_publi
 command!(verify_apps(d,ids:Vec<String>)->(){d.store.verify(&ids)});
 command!(detect_installation(_d,path:PathBuf)->(PathBuf,InstallMode){Ok(scanner::selected(&path,None)?)});
 command!(add_manual_app(d,binding:Binding)->String{d.save(None,binding).await});
+command!(inspect_github_install(d,url:String)->oneup_core::github_install::GitHubInstallPreview{d.inspect_github_install(&url).await});
+command!(install_from_github_release(d,app:AppHandle,request:oneup_core::github_install::InstallRequest)->oneup_core::github_install::InstallResult{
+    let lock=app.state::<UpdateLock>();
+    let _guard=lock.try_lock().map_err(|_|anyhow::anyhow!("更新任务正在运行"))?;
+    d.install_from_github_release(request,&|event|{
+        let _=app.emit("oneup://install-progress",event);
+    }).await
+});
 command!(update_app_config(d,id:String,binding:Binding)->String{d.save(Some(id),binding).await});
 command!(remove_managed_app(d,id:String)->bool{d.store.remove(&id)});
 command!(ignore_app(d,path:String)->(){d.ignore(path)});
@@ -259,6 +267,8 @@ fn main() {
             verify_apps,
             detect_installation,
             add_manual_app,
+            inspect_github_install,
+            install_from_github_release,
             update_app_config,
             remove_managed_app,
             ignore_app,

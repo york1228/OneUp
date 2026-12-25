@@ -207,6 +207,9 @@ async fn installer_direct_and_confirmed_fallback_keep_verified_package_on_cancel
         )));
         assert_eq!(setup.calls.load(Ordering::SeqCst), 2);
         if blocked.is_none() {
+            let history = f.store.history()?;
+            assert_eq!(history[0].outcome, Outcome::ManualRollback);
+            assert_eq!(history[0].asset_name, "demo-1.0.0-x64-setup.exe");
             assert!(matches!(result, RollbackResult::Completed { .. }));
             assert_eq!(usage(&f.store)?.app_count, 0);
             continue;
@@ -218,6 +221,7 @@ async fn installer_direct_and_confirmed_fallback_keep_verified_package_on_cancel
         else {
             panic!("{result:?}")
         };
+        assert_eq!(f.store.history()?[0].outcome, Outcome::Succeeded);
         assert!(installer.starts_with(f.paths.tmp.join(".oneup-cache/downloads")));
         assert_eq!(fs::read(&installer)?, b"Inno Setup");
         assert!(f.a.executable.exists());
@@ -237,6 +241,7 @@ async fn installer_direct_and_confirmed_fallback_keep_verified_package_on_cancel
         assert_eq!(setup.calls.load(Ordering::SeqCst), 4);
         if exit == 0 {
             assert!(matches!(result, RollbackResult::Completed { .. }));
+            assert_eq!(f.store.history()?[0].outcome, Outcome::ManualRollback);
             assert!(!installer.exists());
             assert_eq!(usage(&f.store)?.app_count, 0);
         } else {
@@ -299,6 +304,24 @@ fn portable_zip(version: &str) -> Vec<u8> {
 }
 
 #[tokio::test]
+async fn rollback_is_the_latest_activity_after_reopening_store() -> Result<()> {
+    let f = Fixture::new(Portable)?;
+    f.run(vec![(PORTABLE, portable_zip("2.0.0"))], &Never)
+        .await?;
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs() as i64;
+    f.undo().await?;
+    let history = StateStore::open(&f.paths)?.history()?;
+    assert_eq!(history.len(), 2);
+    assert_eq!(history[0].outcome, Outcome::ManualRollback);
+    assert_eq!(history[0].app_id, f.a.id);
+    assert!(history[0].finished_at >= before);
+    assert_eq!(history[1].outcome, Outcome::Succeeded);
+    Ok(())
+}
+
+#[tokio::test]
 async fn cli_undo_hash_real_version_and_one_use() -> Result<()> {
     let f = Fixture::new(SingleBinaryCli)?;
     let old = compile_binary("1.0.0");
@@ -325,6 +348,7 @@ async fn cli_undo_hash_real_version_and_one_use() -> Result<()> {
         assert!(blocked.unwrap_err().to_string().contains("关闭"));
     }
     assert!(matches!(f.undo().await?, RollbackResult::Completed { .. }));
+    assert_eq!(f.store.history()?[0].outcome, Outcome::ManualRollback);
     let result = Command::new(&f.a.executable).arg("--version").output()?;
     assert_eq!(String::from_utf8(result.stdout)?.trim(), "demo 1.0.0");
     assert!(!f.directory().exists());
@@ -407,6 +431,11 @@ async fn portable_undo_protects_data_guard_and_newer_release() -> Result<()> {
     )?;
     let detail = desktop.detail(&f.a.id).await?;
     assert!(detail.rollback.is_none());
+    assert_eq!(detail.history[0].outcome, Outcome::ManualRollback);
+    assert_eq!(detail.history[0].from_version.as_deref(), Some("v2.0.0"));
+    assert_eq!(detail.history[0].to_version, "1.0.0");
+    assert_eq!(detail.history[1].outcome, Outcome::Succeeded);
+    assert!(detail.row.last_failure.is_none());
     assert_eq!(
         detail.row.report.status,
         oneup_core::resolver::Status::UpdateAvailable

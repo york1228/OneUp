@@ -16,6 +16,8 @@ import {
   CircleAlert,
   CircleCheck,
   CloudDownload,
+  Compass,
+  Link2,
   LoaderCircle,
   Monitor,
   Moon,
@@ -248,7 +250,7 @@ function Tile({ name, src }: { name: string; src?: string | null }) {
     </span>
   );
 }
-type Edit = { id?: string; initial?: Partial<Binding> };
+type Edit = { id?: string; initial?: Partial<Binding>; tab?: "github" | "manual" };
 export function App() {
   const [data, set] = useState(empty),
     [page, go] = useState(0),
@@ -756,6 +758,15 @@ export function App() {
           })}
         </nav>
         <footer>
+          <button
+            type="button"
+            className="sidebar-guide ghost"
+            disabled={disabled}
+            onClick={() => showOnboarding(true)}
+          >
+            <Compass size={15} />
+            <span>使用引导</span>
+          </button>
           <InstallModePicker
             value={data.settings.installer_mode}
             disabled={disabled || !loaded}
@@ -854,9 +865,9 @@ export function App() {
                 {picked.length ? "更新已选" : "全部更新"}{" "}
                 {targets.length ? "(" + targets.length + ")" : ""}
               </button>
-              <button disabled={disabled} onClick={() => modal({})}>
+              <button disabled={disabled} onClick={() => modal({ tab: "github" })}>
                 <Plus />
-                手动添加
+                添加 / 安装
               </button>
             </div>
           )}
@@ -1047,7 +1058,7 @@ export function App() {
               <div className="welcome">
                 <WelcomeArt />
                 <h2>把软件更新放在一起</h2>
-                <p>扫描本机软件，或手动添加来自 GitHub 的项目。</p>
+                <p>扫描本机已安装的软件，或粘贴任意 GitHub 链接校验并安装。</p>
                 <div className="actions">
                   <button
                     className="primary"
@@ -1060,14 +1071,17 @@ export function App() {
                     ) : (
                       <ScanLine />
                     )}
-                    {busy === "扫描本机" ? "扫描中…" : "扫描本机"}
+                    {busy === "扫描本机" ? "扫描中…" : "扫描本机软件"}
                   </button>
-                  <button disabled={disabled} onClick={() => modal({})}>
-                    <Plus />
-                    手动添加软件
+                  <button
+                    disabled={disabled}
+                    onClick={() => modal({ tab: "github" })}
+                  >
+                    <Link2 />
+                    粘贴 GitHub 链接安装
                   </button>
                 </div>
-                <small>请确认新匹配的软件来源。安装包由 OneUp 核对。</small>
+                <small>请确认新匹配的软件来源。安装包由 OneUp 自动校验 SHA-256。</small>
               </div>
             ) : !rows.length ? (
               <p className="py-6 text-center">
@@ -1349,6 +1363,12 @@ export function App() {
             setInstallerMode={setInstallerMode}
             showNotes={() => showNotes(true)}
             showOnboarding={() => showOnboarding(true)}
+            onOpenApp={(id) => {
+              go(0);
+              filter(0);
+              search("");
+              select(id);
+            }}
             {...{ data, run, rate, quota, refresh, disabled }}
             onImport={() => {
               inbox([]);
@@ -1415,6 +1435,29 @@ export function App() {
       {edit && (
         <Editor
           {...edit}
+          initialTab={edit.tab}
+          installerMode={data.settings.installer_mode}
+          onSetInstallerMode={setInstallerMode}
+          onInstalled={async (msg, appId) => {
+            await refresh();
+            go(0);
+            filter(0);
+            search("");
+            say(msg);
+            if (appId) select(appId);
+          }}
+          onOpenApp={(id) => {
+            go(0);
+            filter(0);
+            search("");
+            select(id);
+          }}
+          onUpgradeApp={(id) => {
+            go(0);
+            filter(0);
+            search("");
+            select(id);
+          }}
           row={apps.find((r) => r.binding.id === edit.id)}
           onClose={() => modal(undefined)}
           onSave={(b) => run("保存", () => bind(b, edit.id))}
@@ -1423,6 +1466,8 @@ export function App() {
       )}
       {onboarding && (
         <OnboardingModal
+          appCount={apps.length}
+          onScanNow={scan}
           onClose={closeOnboarding}
           onJumpToken={jumpToToken}
           onAuthorized={async (_login, q) => {

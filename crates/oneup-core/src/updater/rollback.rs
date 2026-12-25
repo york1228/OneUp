@@ -19,10 +19,21 @@ pub struct Info {
     pub generation: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupItem {
+    pub app_id: String,
+    pub app_name: String,
+    pub from_version: String,
+    pub to_version: String,
+    pub size_bytes: u64,
+    pub expires_at: i64,
+}
+
 #[derive(Debug, Default, Serialize)]
 pub struct Usage {
     pub app_count: usize,
     pub size_bytes: u64,
+    pub items: Vec<BackupItem>,
 }
 
 #[derive(Debug, Serialize)]
@@ -195,8 +206,30 @@ impl RollbackRecord {
         Ok(())
     }
 
-    pub(super) fn complete(&self, store: &StateStore, actual: &str) -> Result<()> {
-        store.consume(&self.app_id, Some(actual))?;
+    pub(super) fn complete(
+        &self,
+        store: &StateStore,
+        actual: &str,
+        started_at: i64,
+        installer: Option<&str>,
+    ) -> Result<()> {
+        let activity = History {
+            app_id: self.app_id.clone(),
+            from_version: Some(self.to_version.clone()),
+            to_version: actual.into(),
+            asset_name: installer.unwrap_or("本地备份").into(),
+            checksum_status: "Verified".into(),
+            outcome: Outcome::ManualRollback,
+            message: if installer.is_some() {
+                "已重新安装旧版"
+            } else {
+                "已恢复原版本"
+            }
+            .into(),
+            started_at,
+            finished_at: now(),
+        };
+        store.consume(&self.app_id, Some(&activity))?;
         let _ = self.clean();
         Ok(())
     }
@@ -221,24 +254,45 @@ pub fn available(store: &StateStore, app: &ManagedApp) -> Result<Option<Info>> {
 
 pub fn usage(store: &StateStore) -> Result<Usage> {
     let mut usage = Usage::default();
+    let names: std::collections::HashMap<String, String> =
+        store.apps()?.into_iter().map(|a| (a.id, a.name)).collect();
     for r in store.rollback_records(i64::MAX)? {
         usage.app_count += 1;
-        if !r.exists()? {
-            continue;
-        }
-        let manifest = r.directory.join("manifest.json");
-        if files::regular(&manifest)? {
-            usage.size_bytes += manifest.metadata()?.len();
-        }
-        for item in &r.files {
-            if item.sha256.is_some() {
-                let path = r.payload().join(&item.path);
-                if cache::directory(path.parent().unwrap(), false)? && files::regular(&path)? {
-                    usage.size_bytes += path.metadata()?.len();
+        let mut item_bytes = 0u64;
+        if r.exists()? {
+            let manifest = r.directory.join("manifest.json");
+            if files::regular(&manifest)? {
+                item_bytes += manifest.metadata()?.len();
+            }
+            for item in &r.files {
+                if item.sha256.is_some() {
+                    let path = r.payload().join(&item.path);
+                    if cache::directory(path.parent().unwrap(), false)? && files::regular(&path)? {
+                        item_bytes += path.metadata()?.len();
+                    }
                 }
             }
         }
+        usage.size_bytes += item_bytes;
+        let app_name = names
+            .get(&r.app_id)
+            .cloned()
+            .unwrap_or_else(|| r.app_id.clone());
+        usage.items.push(BackupItem {
+            app_id: r.app_id,
+            app_name,
+            from_version: r.from_version,
+            to_version: r.to_version,
+            size_bytes: item_bytes,
+            expires_at: r.created_at + RETENTION,
+        });
     }
+    usage.items.sort_by(|a, b| {
+        a.app_name
+            .to_lowercase()
+            .cmp(&b.app_name.to_lowercase())
+            .then_with(|| b.expires_at.cmp(&a.expires_at))
+    });
     Ok(usage)
 }
 

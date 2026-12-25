@@ -9,7 +9,7 @@ use std::{
 };
 use tempfile::TempDir;
 
-pub(super) fn regular(path: &Path) -> Result<bool> {
+pub(crate) fn regular(path: &Path) -> Result<bool> {
     let m = match fs::symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         other => other?,
@@ -27,7 +27,7 @@ pub(super) fn regular(path: &Path) -> Result<bool> {
     Ok(true)
 }
 
-pub(super) fn safe_name(path: &Path) -> Result<()> {
+pub(crate) fn safe_name(path: &Path) -> Result<()> {
     ensure!(
         path.file_name().is_some() && path.components().all(|c| matches!(c, Component::Normal(_))),
         "Unsafe archive path"
@@ -380,6 +380,7 @@ pub(super) async fn restore(
     record: &RollbackRecord,
     emit: &Progress<'_>,
 ) -> Result<()> {
+    let started_at = super::now();
     let cli = a.mode == InstallMode::SingleBinaryCli;
     let patterns = protected(a)?;
     let root = &a.install_path;
@@ -463,7 +464,7 @@ pub(super) async fn restore(
         emit(Event::VerifyingInstall);
         let actual = verify_version(a, &record.from_version).await?;
         emit(Event::CleaningUp);
-        record.complete(engine.store, &actual)
+        record.complete(engine.store, &actual, started_at, None)
     }
     .await;
     if let Err(e) = result {

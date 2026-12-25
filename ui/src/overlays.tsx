@@ -31,7 +31,9 @@ import {
   waitText,
 } from "./checks";
 import { evidence, modes, stages, statuses } from "./zh";
-import { RollbackButton, RollbackDialog } from "./rollback";
+import { RollbackButton, RollbackDialog, isValidRollback } from "./rollback";
+import { GitHubInstallPanel, pickInitialAddMode, type AddModalMode } from "./AddAppModal";
+import type { Settings } from "./api";
 
 type Common = {
   onClose: () => void;
@@ -99,11 +101,29 @@ export function Overlay({
 export function Editor({
   row,
   initial,
+  initialTab,
+  installerMode = "Silent",
+  onSetInstallerMode,
+  onInstalled,
+  onOpenApp,
+  onUpgradeApp,
   onClose,
   onSave,
   run,
   disabled,
-}: Common & { row?: Row; initial?: Partial<Binding> }) {
+}: Common & {
+  row?: Row;
+  initial?: Partial<Binding>;
+  initialTab?: AddModalMode;
+  installerMode?: Settings["installer_mode"];
+  onSetInstallerMode?: (mode: Settings["installer_mode"]) => void;
+  onInstalled?: (message: string, appId?: string) => Promise<void>;
+  onOpenApp?: (appId: string) => void;
+  onUpgradeApp?: (appId: string) => void;
+}) {
+  const [tab, setTab] = useState<AddModalMode>(() =>
+    row ? "manual" : (initialTab ?? pickInitialAddMode(initial)),
+  );
   const [b, set] = useState<Binding>(() =>
     row
       ? fields(row)
@@ -137,8 +157,54 @@ export function Editor({
       });
     });
   return (
-    <Overlay title={row ? "编辑软件信息" : "手动添加软件"} onClose={onClose}>
-      <form
+    <Overlay
+      title={
+        row
+          ? "编辑软件信息"
+          : tab === "github"
+            ? "从 GitHub 链接安装 / 添加"
+            : "手动绑定本地程序"
+      }
+      onClose={onClose}
+    >
+      {!row && (
+        <div className="add-mode-tabs" role="tablist" aria-label="添加方式">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "github"}
+            className={"add-mode-tab" + (tab === "github" ? " active" : "")}
+            onClick={() => setTab("github")}
+          >
+            从 GitHub 链接安装
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === "manual"}
+            className={"add-mode-tab" + (tab === "manual" ? " active" : "")}
+            onClick={() => setTab("manual")}
+          >
+            手动绑定本地程序
+          </button>
+        </div>
+      )}
+      {!row && tab === "github" ? (
+        <GitHubInstallPanel
+          installerMode={installerMode}
+          onSetInstallerMode={onSetInstallerMode ?? (() => {})}
+          onClose={onClose}
+          onInstalled={onInstalled ?? (async () => {})}
+          onOpenApp={onOpenApp ?? (() => {})}
+          onUpgradeApp={onUpgradeApp ?? (() => {})}
+          onSwitchManual={(repo) => {
+            if (repo) change({ repository: repo });
+            setTab("manual");
+          }}
+          disabled={disabled}
+        />
+      ) : (
+        <form
         onSubmit={(e) => {
           e.preventDefault();
           onSave({
@@ -224,6 +290,7 @@ export function Editor({
           </button>
         </div>
       </form>
+      )}
     </Overlay>
   );
 }
@@ -411,6 +478,11 @@ export function Details({
             打开安装目录
           </button>
         </div>
+        {!isValidRollback(backup) && (
+          <p className="rollback-empty-hint">
+            版本回退：暂无可回退记录（经 OneUp 更新后自动保留 14 天）
+          </p>
+        )}
         {row.web_access && row.web_access !== "ApiOnly" && (
           <p>
             <button className="link" disabled={disabled} onClick={onPublic}>
@@ -559,52 +631,14 @@ export function Details({
         <section>
           <h3>
             <History />
-            最近更新
+            最近记录
           </h3>
           {failure && <p>{failure}</p>}
           {!history.length ? (
-            <p>暂无更新记录</p>
+            <p>暂无记录</p>
           ) : (
             history.map((h, i) => (
-              <div className="history" key={i}>
-                <div className="between">
-                  <code>
-                    {h.from_version ?? "未知"} → {h.to_version}
-                  </code>
-                  <em>
-                    {
-                      {
-                        PlanChanged: "更新目标已变化",
-                        Succeeded: "成功",
-                        Failed: "失败",
-                        RolledBack: "已恢复原版本",
-                      }[h.outcome]
-                    }
-                  </em>
-                </div>
-                <small>
-                  {new Date(h.finished_at * 1000).toLocaleString("zh-CN")}
-                </small>
-                <code>
-                  {h.asset_name} ·{" "}
-                  {h.checksum_status === "NotStarted"
-                    ? "尚未下载"
-                    : h.checksum_status === "NotProvided"
-                      ? "上游未提供校验值"
-                      : h.checksum_status.startsWith("Verified")
-                        ? "已通过校验"
-                        : h.checksum_status === "Mismatch"
-                          ? "校验未通过"
-                          : "未完成校验"}
-                </code>
-                {h.outcome !== "Succeeded" && <p>{reason(h.message)}</p>}
-                {h.message && h.outcome !== "PlanChanged" && (
-                  <details>
-                    <summary>技术详情</summary>
-                    <code>{h.message}</code>
-                  </details>
-                )}
-              </div>
+              <HistoryEntry key={i} h={h} />
             ))
           )}
         </section>
@@ -639,5 +673,59 @@ export function Details({
         </div>
       </div>
     </Overlay>
+  );
+}
+
+export function HistoryEntry({ h }: { h: Detail["history"][number] }) {
+  const rollback = h.outcome === "ManualRollback";
+  return (
+    <div className="history">
+      <div className="between">
+        <code>
+          {h.from_version ?? "未知"} → {h.to_version}
+        </code>
+        <em className={rollback ? "rollback-badge" : undefined}>
+          {
+            {
+              PlanChanged: "更新目标已变化",
+              Succeeded: "成功",
+              Failed: "失败",
+              RolledBack: "已恢复原版本",
+              ManualRollback: "已回退",
+            }[h.outcome]
+          }
+        </em>
+      </div>
+      <small>
+        {new Date(h.finished_at * 1000).toLocaleString("zh-CN")}
+      </small>
+      {rollback ? (
+        <code>
+          {h.message} · {h.asset_name}
+        </code>
+      ) : (
+        <>
+          <code>
+            {h.asset_name} ·{" "}
+            {h.checksum_status === "NotStarted"
+              ? "尚未下载"
+              : h.checksum_status === "NotProvided"
+                ? "上游未提供校验值"
+                : h.checksum_status.startsWith("Verified")
+                  ? "已通过校验"
+                  : h.checksum_status === "Mismatch"
+                    ? "校验未通过"
+                    : "未完成校验"}
+          </code>
+          {h.outcome !== "Succeeded" && <p>{reason(h.message)}</p>}
+          {h.message && h.outcome !== "PlanChanged" && (
+            <details>
+              <summary>技术详情</summary>
+              <code>{h.message}</code>
+            </details>
+          )}
+        </>
+      )}
+    </div>
   );
 }

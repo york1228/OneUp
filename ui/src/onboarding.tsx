@@ -193,10 +193,14 @@ export function OnboardingModal({
   onClose,
   onJumpToken,
   onAuthorized,
+  appCount,
+  onScanNow,
 }: {
   onClose: () => void;
   onJumpToken: () => void;
   onAuthorized: (login: string | null, quota: Quota) => void | Promise<void>;
+  appCount?: number;
+  onScanNow?: () => void;
 }) {
   const [step, setStep] = useState(0);
   const [authMode, setAuthMode] = useState<"device" | "token">("device");
@@ -226,6 +230,7 @@ export function OnboardingModal({
     }
     if (authorized) {
       dismiss();
+      if (appCount === 0 && onScanNow) onScanNow();
       return;
     }
     if (authMode === "device") {
@@ -244,7 +249,9 @@ export function OnboardingModal({
     step < 2
       ? "下一步 →"
       : authorized
-        ? "开始使用 OneUp"
+        ? appCount === 0 && onScanNow
+          ? "立即扫描本机"
+          : "开始使用 OneUp"
         : authMode === "device"
           ? flow.state.kind === "polling"
             ? "复制授权码并打开 ↗"
@@ -380,6 +387,20 @@ export function OnboardingModal({
                 软件。新发现的软件只需点一次
                 <strong>「确认来源」</strong>防误匹配，之后就能一键查新和更新。
               </div>
+              {appCount === 0 && onScanNow && (
+                <div className="ob-first-scan-cta">
+                  <button
+                    type="button"
+                    className="primary small"
+                    onClick={() => {
+                      dismiss();
+                      onScanNow();
+                    }}
+                  >
+                    立即扫描本机
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

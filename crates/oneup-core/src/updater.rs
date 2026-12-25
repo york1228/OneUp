@@ -1,7 +1,7 @@
 pub mod cache;
 pub use cache::sweep;
-mod download;
-mod files;
+pub(crate) mod download;
+pub(crate) mod files;
 mod installer;
 pub mod rollback;
 pub mod self_update;
@@ -186,7 +186,7 @@ pub fn plan(a: &ManagedApp, r: &Release) -> Result<UpdatePlan> {
     })
 }
 
-fn lock(paths: &AppPaths) -> Result<File> {
+pub(crate) fn lock(paths: &AppPaths) -> Result<File> {
     let file = File::options()
         .create(true)
         .truncate(false)

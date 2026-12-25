@@ -256,6 +256,7 @@ impl Engine<'_> {
         github: Option<&GitHubReleaseSource>,
         emit: &Progress<'_>,
     ) -> Result<RollbackResult> {
+        let started_at = now();
         let prepared = match self.store.prepared(&a.id)? {
             Some(p) if confirmation.is_some() || p.path.is_file() => p,
             _ => {
@@ -335,7 +336,7 @@ impl Engine<'_> {
                 .await
                 .context("未能确认已装回旧版，请检查安装结果")?;
             emit(Event::CleaningUp);
-            r.complete(self.store, &actual)?;
+            r.complete(self.store, &actual, started_at, Some(&prepared.asset))?;
             drop(_guard);
             let _ = fs::remove_file(&installer);
             let _ = fs::remove_dir(folder);
@@ -386,6 +387,41 @@ mod tests {
         assert!(uninstall_plan(&app, "msiexec.exe /x missing").is_err());
         assert!(uninstall_plan(&app, "uninstall.exe /S").is_err());
         assert!(uninstall_plan(&app, &format!("msiexec.exe /x{{{id}}} /qn")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn completed_rollback_records_the_restored_package_only_once() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let store = StateStore::open(&AppPaths::new(tmp.path()))?;
+        let mut app = ManagedApp::new(
+            "Demo".into(),
+            tmp.path().join("Demo.exe"),
+            InstallMode::SystemInstaller,
+            "org/demo".into(),
+        )?;
+        app.last_known_version = Some("1.0.0".into());
+        let update = serde_json::from_value(json!({
+            "tag_name":"v2.0.0","assets":[{"name":"demo-2.0.0-x64-setup.msi"}]
+        }))?;
+        let record = RollbackRecord::pending(
+            &app,
+            &plan(&app, &update)?,
+            &tmp.path().join("job/package.msi"),
+        )?;
+        app.last_known_version = Some("2.0.0".into());
+        store.save(&app)?;
+        store.publish_rollback(&record)?;
+        let complete = || record.complete(&store, "1.0.0", now(), Some("demo-1.0.0-x64-setup.msi"));
+        complete()?;
+        assert!(complete().is_err());
+        let history = store.history()?;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].outcome, Outcome::ManualRollback);
+        assert_eq!(history[0].from_version.as_deref(), Some("v2.0.0"));
+        assert_eq!(history[0].to_version, "1.0.0");
+        assert_eq!(history[0].asset_name, "demo-1.0.0-x64-setup.msi");
+        assert!(store.latest_failure(&app.id)?.is_none());
         Ok(())
     }
 

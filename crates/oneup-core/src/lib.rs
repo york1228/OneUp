@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod desktop;
+pub mod github_install;
 pub mod icons;
 pub mod oauth;
 pub mod resolver;

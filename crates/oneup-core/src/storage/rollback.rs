@@ -90,13 +90,14 @@ impl StateStore {
 
     /// Keep the user's skip preference untouched. The latest release is still
     /// the latest after a rollback and must be offered again.
-    pub(crate) fn consume(&self, id: &str, actual: Option<&str>) -> Result<()> {
+    pub(crate) fn consume(&self, id: &str, activity: Option<&History>) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
-        if let Some(version) = actual {
+        if let Some(h) = activity {
+            Self::insert_history(&tx, h)?;
             ensure!(tx.execute(
                 "UPDATE managed_apps SET last_known_version=?,updated_at=unixepoch() WHERE id=?",
-                params![version,id],
+                params![h.to_version,id],
             )? == 1, "软件已移除");
         }
         ensure!(

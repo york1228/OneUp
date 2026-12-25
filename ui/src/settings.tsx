@@ -37,6 +37,7 @@ type Props = {
   checkSelf: () => void;
   showNotes: () => void;
   showOnboarding: () => void;
+  onOpenApp?: (appId: string) => void;
   data: Bootstrap;
   disabled: boolean;
   rate: (q: Quota) => void;
@@ -50,7 +51,8 @@ function CacheCard({
   refresh,
   data,
   disabled,
-}: Pick<Props, "run" | "refresh" | "data" | "disabled">) {
+  onOpenApp,
+}: Pick<Props, "run" | "refresh" | "data" | "disabled" | "onOpenApp">) {
   const [status, show] = useState<CacheStatus>();
   const [backups, showBackups] = useState<RollbackUsage>();
   const [backupIssue, setBackupIssue] = useState(false);
@@ -191,6 +193,7 @@ function CacheCard({
         backups && (
           <BackupStorage
             usage={backups}
+            onOpenApp={onOpenApp}
             clear={() => run("清空回退备份", () => clearBackups(showBackups))}
           />
         )
@@ -203,6 +206,7 @@ export function SettingsPage({
   checkSelf,
   showNotes,
   showOnboarding,
+  onOpenApp,
   data,
   disabled,
   rate,
@@ -268,7 +272,7 @@ export function SettingsPage({
           ))}
         </div>
       </section>
-      <CacheCard {...{ run, refresh, data, disabled }} />
+      <CacheCard {...{ run, refresh, data, disabled, onOpenApp }} />
       <section className="panel">
         <div className="between">
           <h3>

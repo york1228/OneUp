@@ -284,6 +284,72 @@ impl GitHubReleaseSource {
         }
     }
 
+    pub(crate) async fn release_by_tag(
+        &self,
+        repo: &str,
+        tag: Option<&str>,
+    ) -> Result<Option<(Release, Option<String>, Option<String>, bool)>, String> {
+        if !valid_repo(repo) {
+            return Err("仓库地址无效".into());
+        }
+        if let Some(t) = tag
+            && !valid_part(t)
+        {
+            return Err("发布标签无效".into());
+        }
+        let path = match tag {
+            Some(t) => format!("repos/{}/releases/tags/{t}", repo.to_ascii_lowercase()),
+            None => release_path(repo, false),
+        };
+        let rest_result = if self.primary_only() {
+            Err(DEFERRED.into())
+        } else {
+            self.fetch(&path, None).await
+        };
+        match rest_result {
+            Ok(Some((_, Some(bytes)))) => {
+                let raw: Value =
+                    serde_json::from_slice(&bytes).map_err(|_| "无法读取发布信息".to_owned())?;
+                if raw["draft"] == true {
+                    return Ok(None);
+                }
+                let notes = raw["body"].as_str().map(str::to_owned);
+                let published_at = raw["published_at"].as_str().map(str::to_owned);
+                let release: Release =
+                    serde_json::from_value(raw).map_err(|_| "发布信息不完整".to_owned())?;
+                Ok(Some((release, notes, published_at, false)))
+            }
+            Ok(None) => Ok(None),
+            Ok(Some((_, None))) => Err("无法读取发布信息".into()),
+            Err(e)
+                if matches!(e.as_str(), DEFERRED | PAUSED)
+                    && self.read_limit()?.web_retry_at.is_none() =>
+            {
+                let resolved_tag = match tag {
+                    Some(t) => t.to_owned(),
+                    None => {
+                        let Some(t) = self.probe(repo).await? else {
+                            return Err(e);
+                        };
+                        t
+                    }
+                };
+                let release = self
+                    .fetch_expanded_public(repo, &resolved_tag)
+                    .await
+                    .map_err(|err| {
+                        if err == INVALID {
+                            "当前 GitHub API 额度已用完，且发布页未提供完整的 SHA-256 校验信息，建议前往发布页手动下载或绑定 GitHub 令牌后重试".to_owned()
+                        } else {
+                            err
+                        }
+                    })?;
+                Ok(Some((release, None, None, true)))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     pub(crate) async fn latest_self_release(
         &self,
         repo: &str,

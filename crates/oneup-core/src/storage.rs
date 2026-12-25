@@ -241,6 +241,7 @@ pub enum Outcome {
     Succeeded,
     PlanChanged,
     RolledBack,
+    ManualRollback,
     Failed,
 }
 #[derive(Debug, Serialize, Deserialize)]
@@ -520,9 +521,7 @@ impl StateStore {
         Ok(())
     }
 
-    pub fn record(&self, h: &History) -> Result<()> {
-        let mut c = self.db();
-        let tx = c.transaction()?;
+    fn insert_history(tx: &Connection, h: &History) -> Result<()> {
         tx.execute(
             "INSERT INTO update_history(app_id,from_version,to_version,asset_name,
                 checksum_status,outcome,message,started_at,finished_at) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -538,6 +537,13 @@ impl StateStore {
                 h.finished_at
             ],
         )?;
+        Ok(())
+    }
+
+    pub fn record(&self, h: &History) -> Result<()> {
+        let mut c = self.db();
+        let tx = c.transaction()?;
+        Self::insert_history(&tx, h)?;
         if h.outcome == Outcome::Succeeded {
             tx.execute(
                 "UPDATE managed_apps SET last_known_version=?,updated_at=unixepoch() WHERE id=?",

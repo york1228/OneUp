@@ -14,6 +14,14 @@ import {
 import { DownloadRates } from "./speed";
 import { reason, size } from "./state";
 
+export function isValidRollback(info: RollbackInfo | null | undefined): info is RollbackInfo {
+  return Boolean(
+    info?.generation &&
+      info.from_version &&
+      info.expires_at * 1000 > Date.now(),
+  );
+}
+
 export function RollbackButton({
   info,
   disabled,
@@ -31,12 +39,7 @@ export function RollbackButton({
     const id = window.setTimeout(() => refresh((n) => n + 1), delay + 1);
     return () => clearTimeout(id);
   }, [info]);
-  if (
-    !info?.generation ||
-    !info.from_version ||
-    !(info.expires_at * 1000 > Date.now())
-  )
-    return null;
+  if (!isValidRollback(info)) return null;
   return (
     <button disabled={disabled} onClick={() => onSelect(info)}>
       <RotateCcw />
@@ -288,24 +291,54 @@ export function RollbackDialog({
 export function BackupStorage({
   usage,
   clear,
+  onOpenApp,
 }: {
   usage: RollbackUsage;
   clear: () => void;
+  onOpenApp?: (appId: string) => void;
 }) {
+  const items = usage.items ?? [];
   return (
-    <div className="between mt-4">
-      <div>
-        <strong>
-          回退备份 · {size(usage.size_bytes)}（{usage.app_count} 款软件）
-        </strong>
-        <small className="block">
-          每款软件只保留上次更新前的版本，14 天后自动清理。
-        </small>
+    <div className="backup-storage mt-4">
+      <div className="between">
+        <div>
+          <strong>
+            回退备份 · {size(usage.size_bytes)}（{usage.app_count} 款软件）
+          </strong>
+          <small className="block">
+            这里用于查看和管理备份占用的磁盘空间；如需回退某款软件，请在主列表点开对应软件的右侧详情。每款软件只保留上次更新前的版本，14
+            天后自动清理。
+          </small>
+        </div>
+        <button disabled={!usage.app_count} onClick={clear}>
+          <Trash2 />
+          清空回退备份
+        </button>
       </div>
-      <button disabled={!usage.app_count} onClick={clear}>
-        <Trash2 />
-        清空回退备份
-      </button>
+      {items.length > 0 && (
+        <div className="backup-list">
+          {items.map((item) => (
+            <div className="backup-row" key={item.app_id}>
+              <div className="min-w-0">
+                <strong className="backup-name">{item.app_name}</strong>
+                <small className="backup-meta">
+                  可回退至 v{item.from_version.replace(/^v/i, "")} ·{" "}
+                  {size(item.size_bytes)}
+                </small>
+              </div>
+              {onOpenApp && (
+                <button
+                  type="button"
+                  className="small tint"
+                  onClick={() => onOpenApp(item.app_id)}
+                >
+                  前往回退 →
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

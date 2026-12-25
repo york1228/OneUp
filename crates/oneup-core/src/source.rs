@@ -34,7 +34,7 @@ pub trait ReleaseSource: Send + Sync {
     async fn repositories(&self, owner: &str) -> Result<Vec<String>, String>;
 }
 
-fn valid_part(s: &str) -> bool {
+pub(crate) fn valid_part(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 100
         && s != "."
