@@ -1,107 +1,123 @@
-# OneUp — One Updater Is All You Need
+<div align="center">
 
-[![License: GPL-3.0-only](https://img.shields.io/badge/license-GPL--3.0--only-blue.svg)](LICENSE)
-[![Latest Release](https://img.shields.io/github/v/release/york1228/OneUp?display_name=tag)](https://github.com/york1228/OneUp/releases/latest)
-[![Platform: Windows x64](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4.svg)](https://github.com/york1228/OneUp/releases/latest)
+# OneUp
 
-OneUp brings Windows apps distributed through GitHub Releases into one update list. Check an installed app, a portable ZIP and a command-line tool side by side. See the local version, upstream repository and proposed download before you approve an update.
+*One Updater Is All You Need*
 
-OneUp targets **Windows 10 and 11 x64**. The desktop interface is in Simplified Chinese. The CLI shares the same Rust engine and local database.
+**English** | [简体中文](README.zh-CN.md)
 
-## Download
+[![Latest Release][release-badge]][releases-latest]
+[![License: GPL-3.0-only][license-badge]](LICENSE)
+[![Platform: Windows 10/11 x64][platform-badge]][releases-latest]
 
-Get the latest Windows x64 per-user installer (`OneUp_*_x64-setup.exe`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/york1228/OneUp/releases/latest).
+Lightweight Windows desktop updater for GitHub apps, Agent CLIs, and AI Skills — with SHA-256 verification and one-click rollback.
 
-Verify the downloaded installer in PowerShell before running it:
+</div>
+
+---
+
+<p align="center">
+  <img src="docs/images/overview-apps.png" alt="OneUp Apps and Agent CLIs overview" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/images/overview-skills.png" alt="OneUp AI Skills manager with local edit protection and diff preview" width="100%" />
+</p>
+
+## Core Capabilities
+
+### 1. GitHub Apps, Portables & CLIs
+- **Auto-Discovery**: Scans Windows uninstall entries, portable app folders, and local CLI directories to match installed tools with their upstream GitHub Releases.
+- **SHA-256 Verification**: Automatically verifies downloads against GitHub official asset digests and release checksum manifests before installing, halting immediately on mismatch.
+- **Flexible Installation**: Choose between silent upgrades and interactive installer wizards, set a custom default install directory for new installs, or subscribe to any repository in **Watch-Only** mode to track releases without installing.
+
+### 2. Agent CLIs (Zero GitHub Quota)
+- **Native Package-Manager Tracking**: Detects globally installed `npm`, `pnpm`, and `bun` Agent CLIs — including Claude Code, Codex CLI, Gemini CLI, and OpenCode — alongside GitHub single-binary CLIs such as `rtk`.
+- **Direct npm Registry Checks**: Checks npm-distributed CLIs directly against the public npm registry without spending GitHub API quota.
+- **Live Logs & Version Rollback**: Upgrades through the original package manager with live terminal output and one-click rollback to the previous version.
+
+### 3. AI Skills Manager (Safe by Design)
+- **Multi-Directory Discovery & Deduplication**: Scans common skill directories (`.agents`, `.claude`, `.gemini`, `.codex`, `.cursor`, plus custom paths), parses `SKILL.md`, and automatically merges shared symlinks into a single entry.
+- **Multi-Source Tracking**: Tracks upstream updates from Git repositories, skill lockfiles, or manually linked GitHub repositories and subpaths.
+- **Edit Protection, Diff Preview & Snapshots**: Detects local edits before updating to block silent overwrites, lets you inspect a unified diff preview and choose **Backup & Overwrite** or **Keep Local & Skip**, and retains 14-day rollback snapshots.
+
+### 4. Privacy, Quota & Control
+- **Local-First Architecture**: Runs entirely on your machine with zero telemetry. Databases, logs, and settings stay under `%LOCALAPPDATA%\OneUp`, and GitHub credentials are stored securely in Windows Credential Manager.
+- **Flexible Quota Tiers**: Works out of the box without signing in, and scales up effortlessly via 1-click GitHub OAuth Device Flow or a read-only Personal Access Token.
+- **Storage & Backup Control**: Customize your download cache folder, auto-clean temporary installers after updates, and inspect or clear 14-day rollback backups at any time.
+
+## Quick Start & Download
+
+1. Download the latest Windows x64 per-user installer (`OneUp_*_x64-setup.exe`) and `SHA256SUMS.txt` from [GitHub Releases][releases-latest].
+2. *(Optional)* Verify the installer checksum in PowerShell before running it:
 
 ```powershell
 Get-FileHash .\OneUp_*_x64-setup.exe -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 ```
 
-> Initial open-source builds are unsigned, so Windows SmartScreen may show a warning on first launch. Verify `SHA256SUMS.txt`, then choose **More info → Run anyway** if it matches.
+> Open-source builds are currently unsigned, so Windows SmartScreen may show a prompt on first launch. Verify `SHA256SUMS.txt`, then select **More info → Run anyway** once it matches.
 
-## Get started
+3. Launch OneUp, click **Scan**, review newly matched sources, and optionally set a custom **Default Install Directory** in Settings for fresh portable or CLI installs.
 
-1. Download the per-user `OneUp_*_x64-setup.exe` from [Latest Release](https://github.com/york1228/OneUp/releases/latest), or [build from source](#build-from-source).
-2. In **我的软件**, select **扫描本机**. OneUp reads Windows uninstall records, checks app folders under `%USERPROFILE%\Apps` and looks for command-line tools in `%USERPROFILE%\.local\bin`. Add folders in **设置 → 扫描目录与忽略名单** or select **手动添加** for a single executable.
-3. Review entries marked **新发现 · 请核对**. Open the project link and compare it with the software publisher. Use **改绑** to fix a match or **忽略** to hide it. Unmatched programs are grouped below the list.
-4. Select **检查更新**, review the release and choose **更新** or **全部更新**. For each unconfirmed match, review the install path, repository and exact filename before proceeding. If the tag or file changes during the final check, OneUp refreshes the target and waits for another click.
+### GitHub Request Quota Tiers
 
-## How updates work
+Agent CLIs installed via `npm` / `pnpm` / `bun` query the public npm registry directly and never use GitHub quota. For GitHub Releases, OneUp supports three modes:
 
-- **Three layers of matching.** OneUp checks uninstall links and app manifests first. It then examines embedded project links and compares candidate releases with the app's name, architecture and installation type. A sponsor link only identifies a possible author. You can resolve ambiguous matches manually.
-- **Installed versions.** OneUp reads PE version resources, falls back to a time-limited `--version` probe for trusted CLI tools, then checks directory metadata and uninstall records. Only `%USERPROFILE%\.local\bin\rtk.exe` is trusted for that scan-time probe by default.
-- **Integrity and recovery.** OneUp checks SHA-256 when a supported checksum file accompanies a release. A failed verification stops the update. Missing checksums are recorded separately. Review the publisher and source before running third-party software.
+| Mode | Rate Limit | Setup & Permissions |
+| --- | --- | --- |
+| **No Sign-In (Default)** | 60 req/hr + public-web fallback | Works immediately after install; shared proxies may hit rate limits faster. |
+| **1-Click GitHub Login (Recommended)** | 5,000 req/hr | OAuth Device Flow in ~15 seconds; **zero** repository write scopes (public read-only). |
+| **Personal Access Token (PAT)** | 5,000 req/hr | Create a classic token with no scopes selected and save it in Settings. |
 
-| Installation | What happens after download |
-| --- | --- |
-| Windows installer | Runs the upstream installer, requesting elevation for machine-wide installs, then checks the original executable and version. The installer controls its own rollback. |
-| Portable ZIP | Checks archive paths, requests a graceful close, preserves configuration and backs up files before replacement. Failed writes or verification trigger a restore attempt. |
-| Single-binary CLI | Selects the matching variant, backs up and replaces the executable, then checks `--version`. A failed check triggers a restore attempt. |
+<details>
+<summary>Optional: Configure your own GitHub OAuth App (Device Flow) for custom builds</summary>
 
-**设置 → 下载缓存与空间清理** shows the current cache size and lets you choose another drive. OneUp removes temporary downloads by default. Turn off automatic cleanup to keep packages under `.oneup-cache\saved`. Changing the folder leaves the previous cache in place. Select that folder again to clear it.
+Regular users do not need this — the built-in **1-Click GitHub Login** and token flow work out of the box. If you build from source and want an independent OAuth App:
 
-## CLI
+1. Open `https://github.com/settings/applications/new` (*Settings → Developer settings → OAuth Apps → New OAuth App*).
+2. Fill in the fields:
+   - **Application name**: `OneUp`
+   - **Homepage URL**: `https://github.com/<owner>/OneUp`
+   - **Application description**: `Windows updater for GitHub apps, Agent CLIs, and AI Skills` *(optional)*
+   - **Authorization callback URL**: `http://localhost` *(required placeholder; unused by Device Flow)*
+3. Check **Enable Device Flow**. You do **not** need to generate a Client Secret (desktop Device Flow uses only the public `Client ID`).
+4. Copy the generated public `Client ID` (typically starting with `Ov23li...`) and either set the `ONEUP_GITHUB_CLIENT_ID` environment variable before running/building or update `GITHUB_OAUTH_CLIENT_ID` in [crates/oneup-core/src/oauth.rs](crates/oneup-core/src/oauth.rs).
 
-Build the CLI with `cargo build -p oneup-cli`. From the repository root in PowerShell, try a local scan, query GitHub or inspect saved entries.
+</details>
 
-```powershell
-.\target\debug\oneup.exe scan --dirs "C:\Apps"
-.\target\debug\oneup.exe check --only "rtk" --json
-.\target\debug\oneup.exe list --json
-```
+## Security & Privacy
 
-Both `--dirs` and `--only` accept comma-separated lists. Extra directories extend the default roots. Use `check --persist` to save matches and `update <id> --dry-run --json` to preview an update.
+- **Mandatory Integrity Checks**: Verifies SHA-256 against official GitHub digests or release checksum files before replacing binaries; any mismatch aborts the update.
+- **Program-Only Rollback**: Rolling back restores previous executables, packages, or skill snapshots without deleting or modifying your personal app data or settings.
+- **Local Skill Edit Guard**: Modified AI Skills are never overwritten during batch updates; every forced update first saves a 14-day rollback snapshot.
+- **Zero Telemetry & Local Secrets**: No analytics, no tracking, and no third-party servers. Tokens are stored exclusively in Windows Credential Manager.
 
-## Data and privacy
+## Development
 
-- The CLI's `scan` runs locally. Desktop discovery and release checks can query GitHub for candidate projects, releases and downloads. Requests can use the system proxy. A GitHub token is optional. The desktop saves it in Windows Credential Manager and the CLI also accepts `GITHUB_TOKEN`.
-- OneUp stores its SQLite database, logs, default download directory and WebView2 profile under `%LOCALAPPDATA%\OneUp`. Exported configurations include local paths and repository bindings. Review them before sharing and only import configurations you trust.
-- For development, set `$env:ONEUP_HOME = Join-Path $PWD 'target\dev-home'` before launch to redirect app data. Windows credentials and installed software remain accessible. Use synthetic fixtures for update tests.
-
-## Build from source
-
-Use stable Rust with the MSVC toolchain, Visual Studio C++ Build Tools, the Windows SDK, WebView2, Node.js 24 and pnpm 10. Run these commands in PowerShell from the repository root.
+**Prerequisites** (Windows 10/11 x64): Stable Rust (MSVC toolchain + Windows SDK), WebView2, Node.js, and pnpm.
 
 ```powershell
+git clone https://github.com/<owner>/OneUp.git
+cd OneUp
 pnpm --dir ui install --frozen-lockfile
-pnpm --dir ui tauri dev
-```
 
-Run the checks below before packaging.
-
-```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
+# Run backend & frontend tests
 cargo test --workspace
 pnpm --dir ui test
-pnpm --dir ui typecheck
-pnpm --dir ui build
+
+# Build the Windows NSIS installer
 .\scripts\build-windows.ps1
 ```
 
-The script runs `pnpm --dir ui tauri build --bundles nsis` with compiler flags that remap local source paths. The Windows installer appears under `target\release\bundle\nsis\`. The first build may download NSIS tools.
-
-### 可选：创建自己的 GitHub OAuth App（Device Flow）
-
-普通用户不需要自己创建，直接点软件里的「一键登录 GitHub」或「去创建 GitHub Token」即可。以下仅给自编译源码或想使用独立 OAuth App 的用户参考：
-
-1. 打开 `https://github.com/settings/applications/new`（或路径：右上角头像 → Settings → 左侧最底部 Developer settings → OAuth Apps → New OAuth App）。
-2. 照抄填写以下内容：
-   - Application name：`OneUp`
-   - Homepage URL：`https://github.com/york1228/OneUp`
-   - Application description：`Windows GitHub 软件一键更新工具`（选填）
-   - Authorization callback URL：`http://localhost`（必填占位项，桌面端设备登录实际用不到）
-3. **务必勾选 `Enable Device Flow`**；**不需要**点击生成 Client Secret（桌面端设备登录只用公开的 `Client ID`）。
-4. 创建后会获得公开的 `Client ID`（通常以 `Ov23li...` 开头）。运行或编译前设置环境变量 `ONEUP_GITHUB_CLIENT_ID`，或填入 `crates/oneup-core/src/oauth.rs` 的 `GITHUB_OAUTH_CLIENT_ID` 常量即可启用。
-
-## Roadmap
-
-- **Phase 1** includes discovery, release checks, update history, recovery, the CLI and a Tauri desktop app. See the [architecture](docs/architecture.md) and [product requirements](docs/prd/mvp-prd.md) in Chinese.
-- **Phase 2** will explore optional AI release summaries and repository suggestions using your own key (BYOK) or local Ollama. Local checks and user approval will still govern updates.
-- **Later** plans include additional installer formats and community contributions to the [matching rules](crates/oneup-core/src/rules.json).
+You can also start desktop development with `pnpm --dir ui tauri dev` or build the standalone CLI with `cargo build -p oneup-cli`. See [docs/architecture.md](docs/architecture.md) for architecture notes.
 
 ## License
 
-OneUp is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`).
+Copyright © OneUp Contributors. Licensed under the [GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`).
+
+<!-- Repository links: update these URLs if the repository is transferred -->
+[releases-latest]: https://github.com/york1228/OneUp/releases/latest
+[release-badge]: https://img.shields.io/github/v/release/york1228/OneUp?display_name=tag
+[license-badge]: https://img.shields.io/badge/license-GPL--3.0--only-blue.svg
+[platform-badge]: https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4.svg
