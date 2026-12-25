@@ -49,6 +49,13 @@ export type Row = {
     "Unchecked" | "Checked" | "Cached" | "Failed" | "Limited" | "Deferred";
   binding: Omit<Binding, "path"> & {
     id: string;
+    watch?: {
+      seen_version: string;
+      latest_version: string;
+      release_notes: string;
+      release_url: string;
+      repo_icon: string;
+    };
     verified: boolean;
     executable: string;
     install_path: string;
@@ -69,7 +76,8 @@ export type Detail = {
     to_version: string;
     asset_name: string;
     checksum_status: string;
-    outcome: "PlanChanged" | "Succeeded" | "RolledBack" | "ManualRollback" | "Failed";
+    outcome:
+      "PlanChanged" | "Succeeded" | "RolledBack" | "ManualRollback" | "Failed";
     message: string;
     finished_at: number;
   }[];
@@ -97,10 +105,7 @@ export type RollbackUsage = {
   items?: RollbackBackupItem[];
 };
 export type ChecksumState =
-  | "OfficialDigest"
-  | "ManifestMatched"
-  | "Missing"
-  | "Ambiguous";
+  "OfficialDigest" | "ManifestMatched" | "Missing" | "Ambiguous";
 export type InstallCandidate = {
   name: string;
   mode: Mode;
@@ -114,7 +119,13 @@ export type InstallCandidate = {
 };
 export type LocalInstallState =
   | { status: "NotInstalled" }
-  | { status: "UpToDate"; app_id: string; name: string; local_version: string; verified: boolean }
+  | {
+      status: "UpToDate";
+      app_id: string;
+      name: string;
+      local_version: string;
+      verified: boolean;
+    }
   | {
       status: "UpdateAvailable";
       app_id: string;
@@ -131,7 +142,12 @@ export type LocalInstallState =
       latest_version: string;
       verified: boolean;
     }
-  | { status: "InstalledUnknownVersion"; app_id: string; name: string; verified: boolean };
+  | {
+      status: "InstalledUnknownVersion";
+      app_id: string;
+      name: string;
+      verified: boolean;
+    };
 export type GitHubInstallPreview = {
   repository: string;
   repo_name: string;
@@ -140,6 +156,8 @@ export type GitHubInstallPreview = {
   published_at: string | null;
   release_notes: string;
   default_install_dir: string;
+  suggested_dir: string | null;
+  watching: boolean;
   local_state: LocalInstallState;
   candidates: InstallCandidate[];
   used_web_fallback: boolean;
@@ -149,6 +167,7 @@ export type InstallRequest = {
   asset_name: string;
   mode: Mode;
   install_dir: string | null;
+  installer_mode: Settings["installer_mode"];
   display_name: string | null;
 };
 export type InstallResult = {
@@ -194,6 +213,7 @@ export type Settings = {
   last_seen_app_version?: string | null;
   onboarding_seen?: boolean;
   installer_mode: "Silent" | "Interactive";
+  default_install_dir?: string | null;
   download_cache_dir: string | null;
   auto_clean_downloads: boolean;
   scan_roots: string[];
@@ -306,6 +326,9 @@ export const api = {
       id,
       binding,
     }),
+  subscribe: (url: string, notes: string) =>
+    invoke<string>("subscribe_release", { url, notes }),
+  markSeen: (id: string) => invoke<void>("mark_watch_seen", { id }),
   inspectGitHub: (url: string) =>
     invoke<GitHubInstallPreview>("inspect_github_install", { url }),
   installFromGitHub: (request: InstallRequest) =>

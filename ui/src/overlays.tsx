@@ -32,8 +32,11 @@ import {
 } from "./checks";
 import { evidence, modes, stages, statuses } from "./zh";
 import { RollbackButton, RollbackDialog, isValidRollback } from "./rollback";
-import { GitHubInstallPanel, pickInitialAddMode, type AddModalMode } from "./AddAppModal";
-import type { Settings } from "./api";
+import {
+  GitHubInstallPanel,
+  pickInitialAddMode,
+  type AddModalMode,
+} from "./AddAppModal";
 
 type Common = {
   onClose: () => void;
@@ -102,8 +105,6 @@ export function Editor({
   row,
   initial,
   initialTab,
-  installerMode = "Silent",
-  onSetInstallerMode,
   onInstalled,
   onOpenApp,
   onUpgradeApp,
@@ -115,8 +116,6 @@ export function Editor({
   row?: Row;
   initial?: Partial<Binding>;
   initialTab?: AddModalMode;
-  installerMode?: Settings["installer_mode"];
-  onSetInstallerMode?: (mode: Settings["installer_mode"]) => void;
   onInstalled?: (message: string, appId?: string) => Promise<void>;
   onOpenApp?: (appId: string) => void;
   onUpgradeApp?: (appId: string) => void;
@@ -158,13 +157,7 @@ export function Editor({
     });
   return (
     <Overlay
-      title={
-        row
-          ? "编辑软件信息"
-          : tab === "github"
-            ? "从 GitHub 链接安装 / 添加"
-            : "手动绑定本地程序"
-      }
+      title={row ? "编辑软件信息" : "从 GitHub 关注或安装"}
       onClose={onClose}
     >
       {!row && (
@@ -176,7 +169,7 @@ export function Editor({
             className={"add-mode-tab" + (tab === "github" ? " active" : "")}
             onClick={() => setTab("github")}
           >
-            从 GitHub 链接安装
+            GitHub 链接
           </button>
           <button
             type="button"
@@ -185,14 +178,13 @@ export function Editor({
             className={"add-mode-tab" + (tab === "manual" ? " active" : "")}
             onClick={() => setTab("manual")}
           >
-            手动绑定本地程序
+            绑定本地程序
           </button>
         </div>
       )}
       {!row && tab === "github" ? (
         <GitHubInstallPanel
-          installerMode={installerMode}
-          onSetInstallerMode={onSetInstallerMode ?? (() => {})}
+          initialRepo={initial?.repository}
           onClose={onClose}
           onInstalled={onInstalled ?? (async () => {})}
           onOpenApp={onOpenApp ?? (() => {})}
@@ -205,91 +197,99 @@ export function Editor({
         />
       ) : (
         <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          onSave({
-            ...b,
-            repository: b.repository.trim(),
-            asset_pattern: b.asset_pattern?.trim() || null,
-            skipped_tag:
-              b.repository === row?.binding.repository ? b.skipped_tag : null,
-          });
-        }}
-      >
-        <label>
-          GitHub 仓库
-          <input
-            required
-            placeholder="owner/repo 或 https://github.com/owner/repo"
-            value={b.repository}
-            onChange={(e) => change({ repository: e.target.value })}
-          />
-        </label>
-        <label>
-          本地程序
-          <input
-            required
-            placeholder="选择 .exe 或安装目录"
-            value={b.path}
-            onChange={(e) => change({ path: e.target.value })}
-          />
-        </label>
-        <div className="actions">
-          <button type="button" disabled={disabled} onClick={() => pick(false)}>
-            <File />
-            选择 .exe
-          </button>
-          <button type="button" disabled={disabled} onClick={() => pick(true)}>
-            <FolderOpen />
-            选择安装目录
-          </button>
-        </div>
-        <div className="grid grid-cols-2 gap-4">
+          onSubmit={(e) => {
+            e.preventDefault();
+            onSave({
+              ...b,
+              repository: b.repository.trim(),
+              asset_pattern: b.asset_pattern?.trim() || null,
+              skipped_tag:
+                b.repository === row?.binding.repository ? b.skipped_tag : null,
+            });
+          }}
+        >
           <label>
-            软件名称
+            GitHub 仓库
             <input
               required
-              value={b.name}
-              onChange={(e) => change({ name: e.target.value })}
+              placeholder="owner/repo 或 https://github.com/owner/repo"
+              value={b.repository}
+              onChange={(e) => change({ repository: e.target.value })}
             />
           </label>
           <label>
-            安装方式
-            <select
-              value={b.mode}
-              onChange={(e) => change({ mode: e.target.value as Mode })}
-            >
-              {Object.entries(modes).map(([m, label]) => (
-                <option key={m} value={m}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <details>
-          <summary>高级选项</summary>
-          <label>
-            安装包文件名规则（可选）
+            本地程序
             <input
-              placeholder="例如 tool-*-windows-x64.zip"
-              value={b.asset_pattern ?? ""}
-              onChange={(e) => change({ asset_pattern: e.target.value })}
+              required
+              placeholder="选择 .exe 或安装目录"
+              value={b.path}
+              onChange={(e) => change({ path: e.target.value })}
             />
           </label>
-          <p>
-            留空时自动匹配，填写后仅接受唯一匹配的安装包。请确认仓库来源和安装范围。
-          </p>
-        </details>
-        <div className="actions justify-end mt-6">
-          <button type="button" onClick={onClose}>
-            取消
-          </button>
-          <button disabled={disabled} className="primary">
-            {row ? "保存关联" : "添加软件"}
-          </button>
-        </div>
-      </form>
+          <div className="actions">
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => pick(false)}
+            >
+              <File />
+              选择 .exe
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => pick(true)}
+            >
+              <FolderOpen />
+              选择安装目录
+            </button>
+          </div>
+          <div className="grid grid-cols-2 gap-4">
+            <label>
+              软件名称
+              <input
+                required
+                value={b.name}
+                onChange={(e) => change({ name: e.target.value })}
+              />
+            </label>
+            <label>
+              安装方式
+              <select
+                value={b.mode}
+                onChange={(e) => change({ mode: e.target.value as Mode })}
+              >
+                {Object.entries(modes).map(([m, label]) => (
+                  <option key={m} value={m}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <details>
+            <summary>高级选项</summary>
+            <label>
+              安装包文件名规则（可选）
+              <input
+                placeholder="例如 tool-*-windows-x64.zip"
+                value={b.asset_pattern ?? ""}
+                onChange={(e) => change({ asset_pattern: e.target.value })}
+              />
+            </label>
+            <p>
+              留空时自动匹配，填写后仅接受唯一匹配的安装包。请确认仓库来源和安装范围。
+            </p>
+          </details>
+          <div className="actions justify-end mt-6">
+            <button type="button" onClick={onClose}>
+              取消
+            </button>
+            <button disabled={disabled} className="primary">
+              {row ? "保存关联" : "添加软件"}
+            </button>
+          </div>
+        </form>
       )}
     </Overlay>
   );
@@ -347,6 +347,8 @@ export function Details({
   onUpdate,
   onRollback,
   onRemove,
+  onSeen,
+  onInstall,
   disabled,
   run,
 }: Common & {
@@ -367,6 +369,8 @@ export function Details({
   onUpdate: () => void;
   onRollback: () => Promise<void>;
   onRemove: () => void;
+  onSeen: () => void;
+  onInstall: () => void;
 }) {
   const { binding: b, report: r, notes } = row;
   const [pattern, set] = useState(b.asset_pattern ?? "");
@@ -375,7 +379,7 @@ export function Details({
   const [undo, setUndo] = useState<Detail["rollback"]>(null);
   const [failure, fail] = useState("");
   useEffect(() => {
-    if (disabled) return;
+    if (disabled || b.watch) return;
     let canceled = false;
     api
       .detail(b.id)
@@ -393,6 +397,59 @@ export function Details({
   const open = (href: string) => run("打开链接", () => api.external(href));
   const repo = "https://github.com/" + b.repository;
   const patch = (x: Partial<Binding>) => onSave({ ...fields(row), ...x });
+  if (b.watch) {
+    const w = b.watch;
+    return (
+      <Overlay drawer icon={icon} title={b.name} onClose={onClose}>
+        <div className="drawerbody">
+          <div className="flex gap-2 items-center">
+            <button className="link" onClick={() => open(repo)}>
+              {b.repository}
+              <ExternalLink />
+            </button>
+            <em>仅关注</em>
+          </div>
+          <div className="between my-5">
+            上次已读版本<code>{w.seen_version || "尚未读过"}</code>
+          </div>
+          <div className="between">
+            最新发布版本<code>{w.latest_version || "等待首次发布"}</code>
+          </div>
+          <div className="actions my-5 flex-wrap">
+            {w.seen_version !== w.latest_version && (
+              <button className="primary" disabled={disabled} onClick={onSeen}>
+                标记已读
+              </button>
+            )}
+            <button disabled={disabled || checkBlocked} onClick={onCheck}>
+              {checking ? "正在检查…" : "检查更新"}
+            </button>
+            <button onClick={() => open(w.release_url)}>
+              查看发布页
+              <ExternalLink />
+            </button>
+          </div>
+          {r.error && <p role="alert">{r.error}</p>}
+          <h3>发布说明</h3>
+          <div className="markdown">
+            {notes ? (
+              <ReleaseBody notes={notes} repo={repo} open={open} />
+            ) : (
+              <p>暂无发布说明，可前往发布页查看。</p>
+            )}
+          </div>
+          <div className="actions my-5 flex-wrap">
+            <button className="tint" disabled={disabled} onClick={onInstall}>
+              下载并安装到本地
+            </button>
+            <button disabled={disabled} onClick={onRemove}>
+              取消关注
+            </button>
+          </div>
+        </div>
+      </Overlay>
+    );
+  }
   if (undo)
     return (
       <Overlay
@@ -637,9 +694,7 @@ export function Details({
           {!history.length ? (
             <p>暂无记录</p>
           ) : (
-            history.map((h, i) => (
-              <HistoryEntry key={i} h={h} />
-            ))
+            history.map((h, i) => <HistoryEntry key={i} h={h} />)
           )}
         </section>
         <div className="between mt-7">
@@ -696,9 +751,7 @@ export function HistoryEntry({ h }: { h: Detail["history"][number] }) {
           }
         </em>
       </div>
-      <small>
-        {new Date(h.finished_at * 1000).toLocaleString("zh-CN")}
-      </small>
+      <small>{new Date(h.finished_at * 1000).toLocaleString("zh-CN")}</small>
       {rollback ? (
         <code>
           {h.message} · {h.asset_name}

@@ -66,6 +66,17 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
   mockIPC(
     (cmd, args) => {
       switch (cmd) {
+        case "inspect_github_install":
+          db.inspected = args.url;
+          return structuredClone(db.preview);
+        case "subscribe_release":
+          db.subscribed = args;
+          return "watch";
+        case "mark_watch_seen": {
+          const w = db.apps.find((r) => r.binding.id === args.id).binding.watch;
+          w.seen_version = w.latest_version;
+          break;
+        }
         case "scan_local_apps":
           if (db.scanHandler) return db.scanHandler();
           return { items: [], quota: structuredClone(db.quota) };
@@ -585,15 +596,34 @@ test("missing checksum softens main row, unconfirmed apps hide checksum row erro
       el.textContent.includes(name),
     );
   assert.match(rowBy("NoSumApp").querySelector(".status").className, /\bg4\b/);
-  assert.equal(rowBy("NoSumApp").querySelector(".status").textContent, "需手动更新");
+  assert.equal(
+    rowBy("NoSumApp").querySelector(".status").textContent,
+    "需手动更新",
+  );
   assert.equal(rowBy("NoSumApp").querySelector(".row-reason"), null);
   assert.equal(rowBy("FreshApp").querySelector(".row-reason"), null);
-  assert.match(rowBy("BadDigestApp").querySelector(".status").className, /\bg3\b/);
-  assert.match(rowBy("BadDigestApp").querySelector(".row-reason").className, /\bdanger\b/);
-  assert.match(rowBy("CurrentApp").querySelector(".status").className, /\bg2\b/);
-  assert.equal(rowBy("CurrentApp").querySelector(".status").textContent, "最新版");
+  assert.match(
+    rowBy("BadDigestApp").querySelector(".status").className,
+    /\bg3\b/,
+  );
+  assert.match(
+    rowBy("BadDigestApp").querySelector(".row-reason").className,
+    /\bdanger\b/,
+  );
+  assert.match(
+    rowBy("CurrentApp").querySelector(".status").className,
+    /\bg2\b/,
+  );
+  assert.equal(
+    rowBy("CurrentApp").querySelector(".status").textContent,
+    "最新版",
+  );
   // Clicking NoSumApp opens drawer with calm amber explanation
-  await act(() => rowBy("NoSumApp").querySelector('[aria-label="查看 NoSumApp 详情"]').click());
+  await act(() =>
+    rowBy("NoSumApp")
+      .querySelector('[aria-label="查看 NoSumApp 详情"]')
+      .click(),
+  );
   const drawerError = find(".drawerbody p.amber");
   assert.ok(drawerError && /作者未提供 SHA-256/.test(drawerError.textContent));
 });
@@ -603,7 +633,8 @@ test("scan toolbar button stays highlighted while scanning and resets on complet
   let resolveScan;
   db.scanHandler = () =>
     new Promise((resolve) => {
-      resolveScan = () => resolve({ items: [], quota: { remaining: null, limit: null } });
+      resolveScan = () =>
+        resolve({ items: [], quota: { remaining: null, limit: null } });
     });
   const scanBtn = () =>
     [...document.querySelectorAll("header .actions button")].find((b) =>
@@ -651,7 +682,10 @@ test("settings shows 3-tier auth status, OAuth guide toggle, prefilled token lin
   db.github_login = "octocat";
   await reload();
   await click("nav button:last-child");
-  assert.match(find("#github-token").textContent, /已绑定 GitHub \(@octocat\) · 5,000次\/小时/);
+  assert.match(
+    find("#github-token").textContent,
+    /已绑定 GitHub \(@octocat\) · 5,000次\/小时/,
+  );
   assert.equal(find(".oauth-guide").open, false);
 
   const reopen = [...document.querySelectorAll("button")].find((b) =>
@@ -668,4 +702,123 @@ test("settings shows 3-tier auth status, OAuth guide toggle, prefilled token lin
   assert.match(find(".ob-foot .primary").textContent, /去创建 GitHub Token/);
   await click(".ob-head button");
   assert.equal(find('[role="dialog"][aria-label="欢迎使用 OneUp"]'), null);
+});
+
+const action = (label, parent = "") =>
+  [...document.querySelectorAll(parent + " button")].find((b) =>
+    b.textContent.includes(label),
+  );
+const press = (label, parent) => act(async () => action(label, parent).click());
+const preview = {
+  repository: "org/demo",
+  repo_name: "demo",
+  tag_name: "v2",
+  release_notes: "Details",
+  release_url: "https://github.com/org/demo/releases/tag/v2",
+  local_state: { status: "NotInstalled" },
+  candidates: [],
+  suggested_dir: "D:\\My Apps\\demo",
+  default_install_dir: "D:\\My Apps\\demo",
+};
+async function inspectDemo(db, candidates) {
+  db.preview = { ...preview, candidates };
+  await press("关注 / 安装", "header");
+  assert.match(find(".modal").textContent, /从 GitHub 关注或安装/);
+  assert.equal(
+    find('[role="tab"][aria-selected="true"]').textContent,
+    "GitHub 链接",
+  );
+  assert.ok(action("绑定本地程序"));
+  const input = find(".modal input");
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      "value",
+    ).set.call(input, "org/demo");
+    input.dispatchEvent(new window.Event("input", { bubbles: true }));
+  });
+  await press("识别项目");
+}
+const setup = {
+  name: "demo-setup.exe",
+  label: "安装版",
+  mode: "UserInstaller",
+  checksum: "OfficialDigest",
+  recommended: true,
+};
+test("source-only releases can be followed without a download", async (t) => {
+  const { db } = await renderApp(t);
+  await inspectDemo(db, []);
+  assert.ok(action("安装到本机").disabled);
+  await press("加入关注");
+  assert.deepEqual(db.subscribed, {
+    url: preview.release_url,
+    notes: "Details",
+  });
+  assert.equal(db.checks.length, 0);
+});
+test("fresh installation uses a local wizard preference and a silent-only directory", async (t) => {
+  const { db } = await renderApp(t);
+  await inspectDemo(db, [setup]);
+  await press("安装到本机");
+  assert.ok(action("弹出向导", ".modal").classList.contains("tint"));
+  assert.equal(find('[aria-label="安装位置"]'), null);
+  await press("静默安装", ".modal");
+  assert.equal(find('[aria-label="安装位置"]').value, preview.suggested_dir);
+  assert.ok(action("选择文件夹", ".modal"));
+  await press("弹出向导", ".modal");
+  assert.equal(find('[aria-label="安装位置"]'), null);
+  assert.deepEqual(db.saves, []);
+});
+test("watch tab, batch exclusion, mark read and conversion from the drawer", async (t) => {
+  const { db, reload } = await renderApp(t);
+  db.preview = { ...preview, candidates: [setup], watching: true };
+  db.apps = [
+    {
+      binding: {
+        id: "watch",
+        name: "demo",
+        repository: "org/demo",
+        watch: {
+          seen_version: "v1",
+          latest_version: "v2",
+          release_url: preview.release_url,
+        },
+        verified: true,
+        executable: "",
+        mode: "Portable",
+      },
+      report: {
+        status: "UpdateAvailable",
+        latest: "v2",
+        matched_asset: "stale.exe",
+      },
+      notes: "Details",
+      check_state: "Checked",
+    },
+  ];
+  await reload();
+  await press("仅关注", ".tabs");
+  assert.equal(find("article input"), null);
+  assert.ok(action("全部更新", "header").disabled);
+  assert.match(find("article").textContent, /有新发布 v2/);
+  await click("article");
+  for (const label of [
+    "检查更新",
+    "标记已读",
+    "查看发布页",
+    "取消关注",
+    "下载并安装到本地",
+  ])
+    assert.ok(action(label, ".drawer"));
+  assert.match(
+    find(".drawer").textContent,
+    /上次已读版本.*最新发布版本.*Details/,
+  );
+  await press("标记已读", ".drawer");
+  assert.equal(action("标记已读", ".drawer"), undefined);
+  await press("下载并安装到本地", ".drawer");
+  assert.equal(db.inspected, "org/demo");
+  assert.ok(action("校验并安装", ".modal"));
+  assert.ok(action("弹出向导", ".modal").classList.contains("tint"));
 });

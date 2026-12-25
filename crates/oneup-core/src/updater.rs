@@ -142,6 +142,7 @@ pub(crate) fn manifest(a: &ManagedApp, r: &Release) -> Option<(String, Option<St
     }
 }
 pub fn plan(a: &ManagedApp, r: &Release) -> Result<UpdatePlan> {
+    ensure!(a.watch.is_none(), "仅关注项目不能执行更新");
     a.validate()?;
     let desired = normalize(&r.tag_name).context("Invalid release version")?;
     ensure!(

@@ -6,7 +6,7 @@ export const modes: Record<Mode, string> = {
   SingleBinaryCli: "命令行工具",
 };
 export const sections = ["我的软件", "设置"];
-export const filters = ["全部", "可更新", "待核对", "已最新", "异常"];
+export const filters = ["全部", "可更新", "待核对", "已最新", "异常", "仅关注"];
 export const statuses: Record<Status, string> = {
   Scanned: "待检查",
   UpdateAvailable: "可更新",

@@ -14,6 +14,7 @@ use std::{
 
 #[derive(Default)]
 struct Network {
+    source_only: bool,
     web: usize,
     expanded: usize,
     downloads: usize,
@@ -139,7 +140,11 @@ impl Fixture {
                     if conditional {
                         net.conditional += 1;
                     }
-                    let code = net.status.get(name).copied().unwrap_or(200);
+                    let code = if path == "/repos/org/app0" {
+                        200
+                    } else {
+                        net.status.get(name).copied().unwrap_or(200)
+                    };
                     match code {
                         403 if net.exhausted => {
                             headers =
@@ -149,8 +154,13 @@ impl Fixture {
                         429 => headers = "Retry-After: 95\r\n".into(),
                         200 => {
                             headers="ETag: \"v1\"\r\nX-RateLimit-Remaining: 40\r\nX-RateLimit-Limit: 60\r\n".into();
-                            let item = json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":[{"name":format!("{name}-setup.exe"),"digest":format!("sha256:{}","a".repeat(64))}],"body":"notes"});
-                            body = if path.starts_with("/users/") {
+                            let mut item = json!({"tag_name":tag,"draft":false,"prerelease":false,"assets":[{"name":format!("{name}-setup.exe"),"digest":format!("sha256:{}","a".repeat(64))}],"body":"notes"});
+                            if net.source_only {
+                                item["assets"] = json!([]);
+                            }
+                            body = if path == "/repos/org/app0" {
+                                json!({"full_name":"Org/app0"}).to_string()
+                            } else if path.starts_with("/users/") {
                                 json!([{"full_name":"org/app0","visibility":"public","private":false,"fork":false,"archived":false},{"full_name":"org/app1","private":true,"visibility":"private","fork":false,"archived":false},{"full_name":"other/app2","private":false,"visibility":"public","fork":false,"archived":false}]).to_string()
                             } else if path.ends_with("/releases") {
                                 json!([{"draft":true},{"draft":false,"prerelease":true,"tag_name":"v3.0.0-rc.1","assets":[]},item]).to_string()
@@ -1004,4 +1014,112 @@ async fn self_update_falls_back_to_public_web_when_rest_quota_exhausted() {
             .as_deref()
             .is_some_and(|u| u.ends_with("SHA256SUMS.txt"))
     );
+}
+
+#[tokio::test]
+async fn watch_source_only_check_cache_read_and_convert() {
+    let f = Fixture::new(0);
+    let d = &f.desktop;
+    f.net.lock().unwrap().source_only = true;
+    let p = d.inspect_with("Org/app0", &f.source("")).await.unwrap();
+    assert!(p.candidates.is_empty());
+    let id = d.subscribe(&p.release_url, p.release_notes).unwrap();
+    assert!(d.subscribe(&p.release_url, String::new()).is_err());
+    let app = d.get(&id).unwrap();
+    assert!(app.executable.as_os_str().is_empty());
+    assert_eq!(app.watch.as_ref().unwrap().seen_version, "v1.0.0");
+    assert!(
+        crate::updater::plan(
+            &app,
+            &Release {
+                tag_name: "v2".into(),
+                assets: vec![]
+            }
+        )
+        .is_err()
+    );
+    f.counts("inspect", 0, 1);
+    f.net.lock().unwrap().changes = 1;
+    let result = d.check_with(None, false, &f.source("")).await.unwrap();
+    let r = &result.items[0];
+    assert_eq!(r.report.status, Status::UpdateAvailable);
+    assert_eq!(r.notes.as_deref(), Some("notes"));
+    assert!(r.report.matched_asset.is_none());
+    f.counts("check", 0, 1);
+    f.advance(TTL - 1);
+    let result = d
+        .check_with(Some(id.clone()), false, &f.source(""))
+        .await
+        .unwrap();
+    assert!(matches!(result.items[0].check_state, CheckState::Cached));
+    f.counts("cached", 0, 0);
+    d.store.mark_watch_seen(&id).unwrap();
+    let row = d.detail(&id).await.unwrap().row;
+    assert_eq!(row.report.status, Status::Current);
+    assert_eq!(row.binding.watch.unwrap().seen_version, "v2.0.0");
+    f.files(0, 0);
+    let mut local = ManagedApp::new(
+        "app0".into(),
+        f._dir.path().join("app0.exe"),
+        InstallMode::Portable,
+        "org/App0".into(),
+    )
+    .unwrap();
+    d.store.register_install(&mut local).unwrap();
+    assert_eq!(local.id, id);
+    assert_eq!(d.store.apps().unwrap().len(), 1);
+    assert!(d.get(&id).unwrap().watch.is_none());
+    assert!(d.store.mark_watch_seen(&id).is_err());
+}
+#[tokio::test]
+async fn watch_public_fallback_needs_no_windows_assets() {
+    let f = Fixture::new(0);
+    let d = &f.desktop;
+    d.inspect_with("Org/app0", &f.source("")).await.unwrap();
+    f.counts("public inspection", 0, 1);
+    d.subscribe("https://github.com/Org/app0/releases/tag/v0", "".into())
+        .unwrap();
+    let r = d.check_with(None, false, &exhausted(&f)).await.unwrap();
+    assert_eq!(r.items[0].report.latest.as_deref(), Some("v1.0.0"));
+    assert_eq!(r.items[0].report.status, Status::UpdateAvailable);
+    f.counts("web", 1, 0);
+    f.files(0, 0);
+}
+
+#[tokio::test]
+async fn watch_before_first_release() {
+    let f = Fixture::new(0);
+    let d = &f.desktop;
+    f.net.lock().unwrap().status.insert("app0".into(), 404);
+    let mut settings = d.store.settings().unwrap();
+    let base = f._dir.path().join("New Apps");
+    settings.default_install_dir = Some(base.clone());
+    d.store.set_settings(&settings).unwrap();
+    let p = d.inspect_with("Org/app0", &f.source("")).await.unwrap();
+    assert!(p.tag_name.is_empty() && p.candidates.is_empty());
+    assert_eq!(p.suggested_dir, Some(base.join("app0")));
+    assert_eq!(p.default_install_dir, base.join("app0"));
+    d.subscribe(&p.release_url, p.release_notes).unwrap();
+    let check = d.check_with(None, false, &f.source("")).await.unwrap();
+    assert_eq!(check.items[0].report.status, Status::Scanned);
+    f.counts("verify repository and check", 0, 3);
+    f.net.lock().unwrap().status.clear();
+    d.check_with(None, false, &f.source("")).await.unwrap();
+    f.counts("no release cached", 0, 0);
+    f.advance(TTL + 1);
+    let check = d.check_with(None, false, &f.source("")).await.unwrap();
+    assert_eq!(check.items[0].report.status, Status::UpdateAvailable);
+    f.counts("first release", 0, 1);
+}
+#[tokio::test]
+async fn watch_preview_when_expanded_assets_are_unavailable() {
+    let f = Fixture::new(0);
+    let preview = f
+        .desktop
+        .inspect_with("Org/app0", &exhausted(&f))
+        .await
+        .unwrap();
+    assert!(preview.used_web_fallback && preview.candidates.is_empty());
+    assert_eq!(preview.tag_name, "v1.0.0");
+    f.files(1, 0);
 }

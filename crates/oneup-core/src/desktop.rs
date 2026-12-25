@@ -201,8 +201,12 @@ impl Desktop {
         result: Option<Result<Check, String>>,
     ) -> Result<Row> {
         let mut app = binding.as_app();
-        app.updater_hints = scanner::hints(&app, &Default::default());
-        let local = version::detect(&app).await;
+        let local = if binding.watch.is_some() {
+            None
+        } else {
+            app.updater_hints = scanner::hints(&app, &Default::default());
+            version::detect(&app).await
+        };
         let mut report = Report {
             app,
             local,
@@ -264,6 +268,56 @@ impl Desktop {
                 (previous, state, cached.problem)
             }
         };
+        if let Some(w) = &mut binding.watch {
+            if checked && problem.is_none() {
+                if let Some(tag) = candidate.or_else(|| release.map(|r| r.tag_name)) {
+                    let old = w.clone();
+                    if tag != w.latest_version {
+                        w.release_notes.clear();
+                    }
+                    w.latest_version = tag;
+                    w.release_url = crate::storage::release_link(repo, &w.latest_version);
+                    if let Some(body) = value
+                        .filter(|v| v["tag_name"] == w.latest_version)
+                        .and_then(|v| v["body"].as_str().map(String::from))
+                    {
+                        w.release_notes = body;
+                    }
+                    if *w != old {
+                        self.store.refresh_watch(&binding.id, w)?;
+                    }
+                } else if !w.latest_version.is_empty() {
+                    report.error = Some("暂未找到正式发布版".into());
+                }
+            }
+            if !checked {
+                check_state = CheckState::Cached;
+            }
+            report.latest = (!w.latest_version.is_empty()).then(|| w.latest_version.clone());
+            report.status = if let Some(e) = problem.filter(|_| checked) {
+                report.error = Some(e);
+                Status::Error
+            } else if w.latest_version.is_empty() {
+                Status::Scanned
+            } else if w.latest_version != w.seen_version {
+                Status::UpdateAvailable
+            } else {
+                Status::Current
+            };
+            return Ok(Row {
+                web_access,
+                version_only: false,
+                reviewed_manifest: None,
+                reviewed_digest: None,
+                checked_at: cached.checked_at,
+                check_state,
+                notes: Some(w.release_notes.clone()),
+                last_failure: None,
+                sources: vec![],
+                binding,
+                report,
+            });
+        }
         let mut reviewed_digest = None;
         let mut reviewed_manifest = None;
         if let Some(tag) = candidate {
@@ -361,7 +415,11 @@ impl Desktop {
             .filter(|h| h.app_id == id)
             .take(8)
             .collect();
-        let rollback = updater::rollback::available(&self.store, &row.binding)?;
+        let rollback = if row.binding.watch.is_some() {
+            None
+        } else {
+            updater::rollback::available(&self.store, &row.binding)?
+        };
         Ok(Details {
             row,
             history,
@@ -404,6 +462,13 @@ impl Desktop {
         let mut checks = std::collections::HashMap::new();
         let mut confirmations = std::collections::HashMap::new();
         for app in targets {
+            if app.watch.is_some() {
+                if review.is_none() {
+                    let result = client.watch_version(&app.repository, force).await;
+                    items.push(self.row(app, client, Some(result)).await?);
+                }
+                continue;
+            }
             let mut row = if let Some(ids) = review {
                 if !ids.contains(&app.id) {
                     continue;
@@ -729,6 +794,7 @@ impl Desktop {
         let mut from = None;
         let result = async {
             let mut app = self.get(&target.id)?;
+            ensure!(app.watch.is_none(), "仅关注项目不能执行更新");
             ensure!(app.verified, "请先核对软件的 GitHub 仓库");
             ensure!(
                 app.repository.eq_ignore_ascii_case(&target.repository),

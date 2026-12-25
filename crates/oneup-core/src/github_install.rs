@@ -90,6 +90,8 @@ pub struct GitHubInstallPreview {
     pub published_at: Option<String>,
     pub release_notes: String,
     pub default_install_dir: PathBuf,
+    pub suggested_dir: Option<PathBuf>,
+    pub watching: bool,
     pub local_state: LocalInstallState,
     pub candidates: Vec<InstallCandidate>,
     pub used_web_fallback: bool,
@@ -101,6 +103,7 @@ pub struct InstallRequest {
     pub asset_name: String,
     pub mode: InstallMode,
     pub install_dir: Option<PathBuf>,
+    pub installer_mode: Option<crate::storage::InstallerExecutionMode>,
     pub display_name: Option<String>,
 }
 
@@ -311,6 +314,7 @@ pub fn rank_candidates_for_arch(
             "freebsd",
             "openbsd",
             "netbsd",
+            "firmware",
             "source",
             "sources",
             "src",
@@ -323,6 +327,9 @@ pub fn rank_candidates_for_arch(
         }
 
         let arch = detect_arch(&tokens, &lower);
+        if !host_arm64 && arch == "arm64" {
+            continue;
+        }
         let setup = has(&["setup", "installer", "install", "nsis", "inno"]) || is_msi;
         let portable = has(&["portable"]);
         let win = has(&["windows", "win", "win64", "win32", "msvc"]);
@@ -717,14 +724,62 @@ fn target_cli_filename(asset_name: &str, repo_name: &str) -> String {
 }
 
 impl Desktop {
-    pub async fn inspect_github_install(&self, url: &str) -> Result<GitHubInstallPreview> {
+    pub fn subscribe(&self, url: &str, notes: String) -> Result<String> {
         let parsed = parse_github_url(url)?;
-        let client = self.github()?;
-        let (release, notes, published_at, used_web_fallback) = client
+        let app =
+            ManagedApp::subscription(parsed.repository, parsed.tag.unwrap_or_default(), notes)?;
+        ensure!(
+            !self
+                .store
+                .apps()?
+                .iter()
+                .any(|a| a.watch.is_some() && a.repository.eq_ignore_ascii_case(&app.repository)),
+            "已关注该项目"
+        );
+        self.store.save(&app)?;
+        Ok(app.id)
+    }
+
+    pub async fn inspect_github_install(&self, url: &str) -> Result<GitHubInstallPreview> {
+        self.inspect_with(url, &self.github()?).await
+    }
+    pub(crate) async fn inspect_with(
+        &self,
+        url: &str,
+        client: &crate::source::GitHubReleaseSource,
+    ) -> Result<GitHubInstallPreview> {
+        let parsed = parse_github_url(url)?;
+        let release_info = client
             .release_by_tag(&parsed.repository, parsed.tag.as_deref())
             .await
-            .map_err(anyhow::Error::msg)?
-            .context("未找到对应的正式发布版，请检查链接或确认仓库是否有 Release")?;
+            .map_err(anyhow::Error::msg)?;
+        let (release, notes, published_at, used_web_fallback) = match release_info {
+            Some(info) => info,
+            None if parsed.tag.is_none() => {
+                // GitHub returns 404 both for an unknown repo and for one awaiting its first release.
+                let info = client
+                    .get::<serde_json::Value>(format!("repos/{}", parsed.repository))
+                    .await
+                    .map_err(anyhow::Error::msg)?
+                    .context("找不到仓库，请检查链接和访问权限")?;
+                ensure!(
+                    info["full_name"]
+                        .as_str()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(&parsed.repository)),
+                    "无法确认 GitHub 仓库"
+                );
+                (
+                    Release {
+                        tag_name: String::new(),
+                        assets: vec![],
+                    },
+                    None,
+                    None,
+                    false,
+                )
+            }
+            None => bail!("未找到对应的发布版本，请检查链接"),
+        };
 
         let repo_name = parsed
             .repository
@@ -733,10 +788,13 @@ impl Desktop {
             .unwrap_or(&parsed.repository)
             .to_owned();
 
-        let existing = self
-            .store
-            .apps()?
+        let apps = self.store.apps()?;
+        let watching = apps
+            .iter()
+            .any(|a| a.watch.is_some() && a.repository.eq_ignore_ascii_case(&parsed.repository));
+        let existing = apps
             .into_iter()
+            .filter(|a| a.watch.is_none())
             .find(|a| a.repository.eq_ignore_ascii_case(&parsed.repository));
         let local_info = if let Some(ref app) = existing {
             let detected = version::detect(&app.as_app()).await.map(|v| v.normalized);
@@ -747,19 +805,23 @@ impl Desktop {
         let local_state = classify_local_state(local_info, &release.tag_name);
 
         let candidates = rank_candidates_for_arch(&repo_name, &release, host_is_arm64());
-        let release_url = format!(
-            "https://github.com/{}/releases/tag/{}",
-            parsed.repository, release.tag_name
-        );
+        let release_url = crate::storage::release_link(&parsed.repository, &release.tag_name);
 
+        let suggested_dir = self
+            .store
+            .settings()?
+            .default_install_dir
+            .map(|p| p.join(sanitize_folder_name(&repo_name)));
         Ok(GitHubInstallPreview {
+            watching,
+            suggested_dir: suggested_dir.clone(),
             repository: parsed.repository,
             repo_name: repo_name.clone(),
             tag_name: release.tag_name,
             release_url,
             published_at,
-            release_notes: truncate_notes(notes.as_deref().unwrap_or(""), 600),
-            default_install_dir: default_install_dir(&repo_name),
+            release_notes: notes.unwrap_or_default(),
+            default_install_dir: suggested_dir.unwrap_or_else(|| default_install_dir(&repo_name)),
             local_state,
             candidates,
             used_web_fallback,
@@ -838,6 +900,12 @@ impl Desktop {
         let install_dir = req
             .install_dir
             .clone()
+            .or_else(|| {
+                settings
+                    .default_install_dir
+                    .as_ref()
+                    .map(|p| p.join(sanitize_folder_name(&repo_name)))
+            })
             .unwrap_or_else(|| default_install_dir(&repo_name));
         let placeholder_exe = install_dir.join(format!("{}.exe", sanitize_folder_name(&repo_name)));
         let download_app = ManagedApp::new(
@@ -894,7 +962,7 @@ impl Desktop {
                     if updater::matched_asset(&app, &release).is_none() {
                         app.asset_pattern = None;
                     }
-                    self.store.save(&app)?;
+                    self.store.register_install(&mut app)?;
                     (
                         app.id,
                         main_exe,
@@ -923,7 +991,7 @@ impl Desktop {
                         .await
                         .map(|v| v.normalized)
                         .or_else(|| version::normalize(&release.tag_name).map(|v| v.to_string()));
-                    self.store.save(&app)?;
+                    self.store.register_install(&mut app)?;
                     (
                         app.id,
                         target_exe,
@@ -943,11 +1011,12 @@ impl Desktop {
                         .map(|a| a.executable.to_string_lossy().to_lowercase())
                         .collect();
 
-                    let installer_plan = InstallerPlan::detect(
+                    let installer_plan = InstallerPlan::fresh(
                         &package,
                         &asset_name,
                         req.mode,
-                        settings.installer_mode,
+                        req.installer_mode.unwrap_or(crate::storage::InstallerExecutionMode::Interactive),
+                        req.install_dir.as_deref(),
                     )?;
                     emit(updater::UpdateProgressEvent::Installing);
                     let code = NativeLauncher.launch(&installer_plan)?;
@@ -981,7 +1050,7 @@ impl Desktop {
                         .copied()
                         .find(|a| matches_name(a))
                         .or_else(|| after_apps.iter().find(|a| matches_name(a)))
-                        .or_else(|| (new_apps.len() == 1).then_some(new_apps[0]));
+                        .or_else(|| (new_apps.len() == 1).then(||new_apps[0]));
 
                     if let Some(detected) = found {
                         let mut app = ManagedApp::new(
@@ -996,7 +1065,7 @@ impl Desktop {
                             .await
                             .map(|v| v.normalized)
                             .or_else(|| version::normalize(&release.tag_name).map(|v| v.to_string()));
-                        self.store.save(&app)?;
+                        self.store.register_install(&mut app)?;
                         (
                             app.id,
                             detected.executable.clone(),
@@ -1140,7 +1209,7 @@ mod tests {
         };
 
         let x64 = rank_candidates_for_arch("Demo", &release, false);
-        assert_eq!(x64.len(), 4);
+        assert_eq!(x64.len(), 3);
         assert_eq!(x64[0].name, "Demo-1.2.3-win-x64-setup.exe");
         assert!(x64[0].recommended);
         assert_eq!(x64[0].checksum, ChecksumState::OfficialDigest);
@@ -1148,7 +1217,7 @@ mod tests {
         assert!(!x64[1].recommended);
         assert_eq!(x64[2].name, "Demo-1.2.3-win-x64-cli.exe");
         assert_eq!(x64[2].checksum, ChecksumState::Missing);
-        assert_eq!(x64[3].name, "Demo-1.2.3-win-arm64-setup.exe");
+        assert!(x64.iter().all(|c| !c.name.contains("arm64")));
 
         let arm64 = rank_candidates_for_arch("Demo", &release, true);
         assert_eq!(arm64[0].name, "Demo-1.2.3-win-arm64-setup.exe");

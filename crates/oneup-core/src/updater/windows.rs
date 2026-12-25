@@ -31,7 +31,7 @@ pub(super) fn elevated(plan: &InstallerPlan) -> Result<u32> {
         .args
         .iter()
         .map(|arg| {
-            if arg.contains(char::is_whitespace) {
+            if !plan.raw_directory(arg) && arg.contains(char::is_whitespace) {
                 format!("\"{arg}\"")
             } else {
                 arg.clone()

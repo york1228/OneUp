@@ -50,9 +50,19 @@ pub struct AssetRule {
     pub excluded: Vec<String>,
     pub extension: String,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Watch {
+    pub seen_version: String,
+    pub latest_version: String,
+    pub release_notes: String,
+    pub release_url: String,
+    pub repo_icon: String,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ManagedApp {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch: Option<Watch>,
     pub id: String,
     pub name: String,
     pub executable: PathBuf,
@@ -71,6 +81,14 @@ pub struct ManagedApp {
     #[serde(default, skip_serializing)]
     pub evidence: Vec<(String, String)>,
 }
+pub(crate) fn release_link(repo: &str, tag: &str) -> String {
+    if tag.is_empty() {
+        format!("https://github.com/{repo}/releases")
+    } else {
+        format!("https://github.com/{repo}/releases/tag/{tag}")
+    }
+}
+
 impl ManagedApp {
     pub fn new(
         name: String,
@@ -78,10 +96,37 @@ impl ManagedApp {
         mode: InstallMode,
         repository: String,
     ) -> Result<Self> {
+        Self::create(name, executable, mode, repository, None)
+    }
+    pub fn subscription(repository: String, tag: String, notes: String) -> Result<Self> {
+        let (owner, name) = repository.split_once('/').context("Invalid owner/repo")?;
+        let watch = Watch {
+            seen_version: tag.clone(),
+            latest_version: tag.clone(),
+            release_notes: notes,
+            release_url: release_link(&repository, &tag),
+            repo_icon: format!("https://github.com/{owner}.png"),
+        };
+        Self::create(
+            name.into(),
+            PathBuf::new(),
+            InstallMode::Portable,
+            repository,
+            Some(watch),
+        )
+    }
+    fn create(
+        name: String,
+        executable: PathBuf,
+        mode: InstallMode,
+        repository: String,
+        watch: Option<Watch>,
+    ) -> Result<Self> {
         let app = Self {
+            watch,
             id: Uuid::new_v4().to_string(),
             name,
-            install_path: executable.parent().context("Missing parent")?.into(),
+            install_path: executable.parent().unwrap_or(Path::new("")).into(),
             executable,
             mode,
             repository,
@@ -104,6 +149,16 @@ impl ManagedApp {
             !self.id.is_empty() && !self.name.trim().is_empty(),
             "Missing identity"
         );
+        if let Some(w) = &self.watch {
+            ensure!(
+                self.executable.as_os_str().is_empty()
+                    && self.install_path.as_os_str().is_empty()
+                    && w.release_url == release_link(&self.repository, &w.latest_version)
+                    && (w.seen_version.is_empty() || !w.latest_version.is_empty()),
+                "Invalid subscription"
+            );
+            return Ok(());
+        }
         ensure!(
             self.executable.is_absolute()
                 && self.executable.parent() == Some(&self.install_path)
@@ -179,6 +234,8 @@ pub struct Settings {
     pub scan_roots: Vec<PathBuf>,
     pub exclude_patterns: Vec<String>,
     pub proxy: ProxyMode,
+    #[serde(default)]
+    pub default_install_dir: Option<PathBuf>,
     pub download_cache_dir: Option<String>,
     pub installer_mode: InstallerExecutionMode,
     pub auto_clean_downloads: bool,
@@ -191,6 +248,7 @@ impl Default for Settings {
             scan_roots: vec![],
             exclude_patterns: vec![],
             proxy: ProxyMode::System,
+            default_install_dir: None,
             download_cache_dir: None,
             installer_mode: InstallerExecutionMode::Silent,
             auto_clean_downloads: true,
@@ -199,6 +257,9 @@ impl Default for Settings {
 }
 impl Settings {
     fn validate(&self) -> Result<()> {
+        if let Some(path) = &self.default_install_dir {
+            crate::updater::cache::validate_path(path)?;
+        }
         if let Some(path) = &self.download_cache_dir {
             crate::updater::cache::validate_path(Path::new(path))?;
         }
@@ -272,8 +333,8 @@ fn save(c: &Connection, a: &ManagedApp) -> Result<()> {
         "INSERT INTO managed_apps(
             id,name,repo_owner,repo_name,install_mode,install_path,executable_path,
             asset_pattern,variant_rule,include_prerelease,skipped_version,
-            preserve_patterns,last_known_version,confidence,evidence_json,verified)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            preserve_patterns,last_known_version,confidence,evidence_json,verified,watch_json)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
          ON CONFLICT(id) DO UPDATE SET
             name=excluded.name, repo_owner=excluded.repo_owner, repo_name=excluded.repo_name,
             install_mode=excluded.install_mode, install_path=excluded.install_path,
@@ -281,7 +342,7 @@ fn save(c: &Connection, a: &ManagedApp) -> Result<()> {
             variant_rule=excluded.variant_rule, include_prerelease=excluded.include_prerelease,
             skipped_version=excluded.skipped_version, preserve_patterns=excluded.preserve_patterns,
             last_known_version=excluded.last_known_version, confidence=excluded.confidence,
-            evidence_json=excluded.evidence_json, verified=excluded.verified, updated_at=unixepoch()",
+            evidence_json=excluded.evidence_json, verified=excluded.verified, watch_json=excluded.watch_json, updated_at=unixepoch()",
         params![
             a.id,
             a.name,
@@ -289,7 +350,8 @@ fn save(c: &Connection, a: &ManagedApp) -> Result<()> {
             repo,
             format!("{:?}", a.mode),
             a.install_path.to_str(),
-            a.executable.to_str(),
+            // The legacy UNIQUE NOT NULL column doubles as a subscription key only in SQLite.
+            if a.watch.is_some(){format!("watch:{}",a.repository.to_ascii_lowercase())}else{a.executable.to_str().context("Invalid path")?.to_owned()},
             a.asset_pattern,
             json(&a.asset_rule)?,
             a.include_prerelease,
@@ -297,7 +359,7 @@ fn save(c: &Connection, a: &ManagedApp) -> Result<()> {
             json(&a.preserve_patterns)?,
             a.last_known_version,
             a.confidence,
-            json(&a.evidence)?, a.verified
+            json(&a.evidence)?, a.verified, a.watch.as_ref().map(json).transpose()?
         ],
     )?;
     Ok(())
@@ -319,6 +381,9 @@ impl StateStore {
                 "ALTER TABLE managed_apps ADD COLUMN verified INTEGER NOT NULL DEFAULT 1",
             )?;
         }
+        if !tx.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('managed_apps') WHERE name='watch_json')",[],|r|r.get::<_,bool>(0))?{
+            tx.execute_batch("ALTER TABLE managed_apps ADD COLUMN watch_json TEXT")?;
+        }
         tx.commit()?;
         Ok(Self(Arc::new(Mutex::new(c)), Arc::default()))
     }
@@ -327,6 +392,39 @@ impl StateStore {
     }
     pub fn save(&self, a: &ManagedApp) -> Result<()> {
         save(&self.db(), a)
+    }
+    pub fn mark_watch_seen(&self, id: &str) -> Result<()> {
+        let changed=self.db().execute(
+            "UPDATE managed_apps SET watch_json=json_set(watch_json,'$.seen_version',json_extract(watch_json,'$.latest_version')),
+                updated_at=unixepoch() WHERE id=? AND watch_json IS NOT NULL",
+            [id])?;
+        ensure!(changed == 1, "关注项不存在");
+        Ok(())
+    }
+    pub(crate) fn refresh_watch(&self, id: &str, w: &Watch) -> Result<()> {
+        self.db().execute(
+            "UPDATE managed_apps SET watch_json=json_set(watch_json,'$.latest_version',?,'$.release_notes',?,'$.release_url',?),
+                updated_at=unixepoch() WHERE id=? AND watch_json IS NOT NULL",
+            params![w.latest_version,w.release_notes,w.release_url,id])?;
+        Ok(())
+    }
+    pub(crate) fn register_install(&self, app: &mut ManagedApp) -> Result<()> {
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        let key = format!("watch:{}", app.repository.to_ascii_lowercase());
+        if let Some(id) = tx
+            .query_row(
+                "SELECT id FROM managed_apps WHERE executable_path=? AND watch_json IS NOT NULL",
+                [key],
+                |r| r.get(0),
+            )
+            .optional()?
+        {
+            app.id = id;
+        }
+        save(&tx, app)?;
+        tx.commit()?;
+        Ok(())
     }
     pub(crate) fn save_all(&self, apps: &[ManagedApp]) -> Result<()> {
         let mut db = self.db();
@@ -356,7 +454,7 @@ impl StateStore {
         let mut stmt = c.prepare(
             "SELECT id,name,repo_owner||'/'||repo_name,install_mode,install_path,executable_path,
                     asset_pattern,variant_rule,include_prerelease,skipped_version,
-                    preserve_patterns,last_known_version,confidence,evidence_json,verified
+                    preserve_patterns,last_known_version,confidence,evidence_json,verified,watch_json
              FROM managed_apps
              WHERE NOT EXISTS (SELECT 1 FROM ignored_apps WHERE identifier=executable_path)
              ORDER BY name,id",
@@ -365,13 +463,22 @@ impl StateStore {
         let mut apps = vec![];
         while let Some(r) = rows.next()? {
             let parse = |i| r.get::<_, String>(i);
+            let watch = r
+                .get::<_, Option<String>>(15)?
+                .map(|v| serde_json::from_str(&v))
+                .transpose()?;
             apps.push(ManagedApp {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 repository: r.get(2)?,
                 mode: serde_json::from_value(parse(3)?.into())?,
                 install_path: parse(4)?.into(),
-                executable: parse(5)?.into(),
+                executable: if watch.is_some() {
+                    PathBuf::new()
+                } else {
+                    parse(5)?.into()
+                },
+                watch,
                 asset_pattern: r.get(6)?,
                 asset_rule: serde_json::from_str(&parse(7)?)?,
                 include_prerelease: r.get(8)?,

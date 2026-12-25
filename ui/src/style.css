@@ -2194,6 +2194,12 @@ img.tile {
   color: var(--muted);
   margin-bottom: 5px;
 }
+.gh-result .add-mode-tabs {
+  margin: 0;
+}
+.gh-dir-row input {
+  min-width: 0;
+}
 .gh-candidates {
   display: grid;
   gap: 6px;

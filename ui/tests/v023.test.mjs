@@ -87,7 +87,7 @@ test("sidebar guide, onboarding scan CTA, and empty-state buttons are wired", ()
   const main = source("main.tsx");
   assert.match(main, /className="sidebar-guide ghost"[\s\S]*?使用引导/);
   assert.match(main, /扫描本机软件/);
-  assert.match(main, /粘贴 GitHub 链接安装/);
+  assert.match(main, /从 GitHub 关注或安装/);
 
   const html = renderToStaticMarkup(
     createElement(OnboardingModal, {

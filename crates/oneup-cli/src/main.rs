@@ -156,6 +156,13 @@ async fn main() -> Result<()> {
                 println!("{}", serde_json::to_string_pretty(&apps)?);
             } else {
                 for a in apps {
+                    if let Some(w) = &a.watch {
+                        println!(
+                            "{}  {}  WatchOnly  {}  {}",
+                            a.id, a.name, a.repository, w.latest_version
+                        );
+                        continue;
+                    }
                     println!(
                         "{}  {}  {:?}  {}  {}",
                         a.id,
@@ -188,10 +195,9 @@ async fn main() -> Result<()> {
         }
         Command::Import { input } => store.import(&std::fs::read_to_string(input)?)?,
         Command::Update { app, dry_run, json } => {
-            let mut matches = store
-                .apps()?
-                .into_iter()
-                .filter(|a| a.id == app || a.name.eq_ignore_ascii_case(&app));
+            let mut matches = store.apps()?.into_iter().filter(|a| {
+                a.watch.is_none() && (a.id == app || a.name.eq_ignore_ascii_case(&app))
+            });
             let mut a = matches
                 .next()
                 .context("No managed app with that name or ID")?;
@@ -256,7 +262,7 @@ async fn scan(
     };
     let mut managed = vec![];
     if let Some(c) = &client {
-        for a in &bindings {
+        for a in bindings.iter().filter(|a| a.watch.is_none()) {
             let app = if let Some(idx) = apps
                 .iter()
                 .position(|app| same(&app.executable, &a.executable))

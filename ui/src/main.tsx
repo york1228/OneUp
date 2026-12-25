@@ -157,6 +157,18 @@ function Status({
   reviewing: boolean;
 }) {
   const state = row.report.status;
+  if (row.binding.watch && !row.report.error) {
+    const w = row.binding.watch;
+    if (!w.latest_version) return <span className="status">等待首次发布</span>;
+    return w.latest_version === w.seen_version ? (
+      <span className="status g2">
+        <Check size={12} />
+        已最新
+      </span>
+    ) : (
+      <span className="status g1">有新发布 {w.latest_version}</span>
+    );
+  }
   const color = failed(event)
     ? "danger"
     : event?.stage === "PlanChanged"
@@ -172,8 +184,7 @@ function Status({
         (state === "UpdateAvailable" &&
           !row.report.matched_asset &&
           !!row.report.error) ||
-        (!row.binding.verified &&
-          /SHA-256|校验/.test(row.report.error ?? "")));
+        (!row.binding.verified && /SHA-256|校验/.test(row.report.error ?? "")));
     return (
       <span
         className={
@@ -250,7 +261,11 @@ function Tile({ name, src }: { name: string; src?: string | null }) {
     </span>
   );
 }
-type Edit = { id?: string; initial?: Partial<Binding>; tab?: "github" | "manual" };
+type Edit = {
+  id?: string;
+  initial?: Partial<Binding>;
+  tab?: "github" | "manual";
+};
 export function App() {
   const [data, set] = useState(empty),
     [page, go] = useState(0),
@@ -282,7 +297,7 @@ export function App() {
   useEffect(() => {
     const queue = data.apps
       .map((a) => a.binding)
-      .filter((b) => !fetched.current.has(imageKey(b)));
+      .filter((b) => !b.watch && !fetched.current.has(imageKey(b)));
     let stopped = false;
     async function worker() {
       while (!stopped && queue.length) {
@@ -480,6 +495,7 @@ export function App() {
           .includes(query.trim().toLowerCase()),
     )
     .sort((a, b) => Number(ready(b)) - Number(ready(a)));
+  const selectable = rows.filter((r) => !r.binding.watch);
   const {
     picked,
     targets: matchedTargets,
@@ -488,6 +504,12 @@ export function App() {
   const targets = matchedTargets.filter(
     (r) => r.binding.verified && filesAllowed(r),
   );
+  const markSeen = (id: string) =>
+    run("标记已读", async () => {
+      await api.markSeen(id);
+      await refresh();
+      return "已标记为已读";
+    });
   const checkSelf = () =>
     run("检查 OneUp 更新", async () => {
       const info = await api.checkSelf();
@@ -865,9 +887,12 @@ export function App() {
                 {picked.length ? "更新已选" : "全部更新"}{" "}
                 {targets.length ? "(" + targets.length + ")" : ""}
               </button>
-              <button disabled={disabled} onClick={() => modal({ tab: "github" })}>
+              <button
+                disabled={disabled}
+                onClick={() => modal({ tab: "github" })}
+              >
                 <Plus />
-                添加 / 安装
+                关注 / 安装
               </button>
             </div>
           )}
@@ -1058,7 +1083,9 @@ export function App() {
               <div className="welcome">
                 <WelcomeArt />
                 <h2>把软件更新放在一起</h2>
-                <p>扫描本机已安装的软件，或粘贴任意 GitHub 链接校验并安装。</p>
+                <p>
+                  扫描本机已安装的软件，或通过 GitHub 链接关注新发布或安装软件。
+                </p>
                 <div className="actions">
                   <button
                     className="primary"
@@ -1077,11 +1104,12 @@ export function App() {
                     disabled={disabled}
                     onClick={() => modal({ tab: "github" })}
                   >
-                    <Link2 />
-                    粘贴 GitHub 链接安装
+                    <Link2 />从 GitHub 关注或安装
                   </button>
                 </div>
-                <small>请确认新匹配的软件来源。安装包由 OneUp 自动校验 SHA-256。</small>
+                <small>
+                  请确认新匹配的软件来源。安装包由 OneUp 自动校验 SHA-256。
+                </small>
               </div>
             ) : !rows.length ? (
               <p className="py-6 text-center">
@@ -1097,15 +1125,21 @@ export function App() {
                     type="checkbox"
                     aria-label="全选当前列表"
                     onClick={(e) => e.stopPropagation()}
-                    checked={picked.length === rows.length}
+                    disabled={!selectable.length}
+                    checked={
+                      !!selectable.length && picked.length === selectable.length
+                    }
                     ref={(el) => {
                       if (el)
                         el.indeterminate =
-                          picked.length > 0 && picked.length < rows.length;
+                          picked.length > 0 &&
+                          picked.length < selectable.length;
                     }}
                     onChange={(e) =>
                       choose(
-                        e.target.checked ? rows.map((r) => r.binding.id) : [],
+                        e.target.checked
+                          ? selectable.map((r) => r.binding.id)
+                          : [],
                       )
                     }
                   />
@@ -1142,20 +1176,24 @@ export function App() {
                       key={b.id}
                     >
                       <div className="gridrow">
-                        <input
-                          type="checkbox"
-                          className="pick"
-                          aria-label={"选择 " + b.name}
-                          checked={selected.includes(b.id)}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) =>
-                            choose(
-                              e.target.checked
-                                ? [...selected, b.id]
-                                : selected.filter((id) => id !== b.id),
-                            )
-                          }
-                        />
+                        {b.watch ? (
+                          <span />
+                        ) : (
+                          <input
+                            type="checkbox"
+                            className="pick"
+                            aria-label={"选择 " + b.name}
+                            checked={selected.includes(b.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={(e) =>
+                              choose(
+                                e.target.checked
+                                  ? [...selected, b.id]
+                                  : selected.filter((id) => id !== b.id),
+                              )
+                            }
+                          />
+                        )}
                         <div className="identity" title={b.repository}>
                           <Tile name={b.name} src={images[imageKey(b)]} />
                           <span>
@@ -1169,31 +1207,47 @@ export function App() {
                           </span>
                         </div>
                         <div>
-                          <div className="versions">
-                            <code>
-                              {t.local?.normalized ??
-                                b.last_known_version ??
-                                "未知"}
-                              {!t.local && b.last_known_version
-                                ? "（上次）"
-                                : ""}
-                            </code>
-                            {!ready(r) &&
-                              t.latest &&
-                              (held(r) || t.status === "UpdateAvailable") && (
-                                <code className="accent">
-                                  {held(r) ? "上次 " : "新版 "}
-                                  {t.latest}
+                          {b.watch ? (
+                            <>
+                              <div className="versions">
+                                <code>
+                                  {b.watch.seen_version
+                                    ? "已看 " + b.watch.seen_version
+                                    : "尚未读过"}
                                 </code>
-                              )}
-                            {ready(r) && (
-                              <>
-                                <ArrowRight size={13} />
-                                <code className="accent">{t.latest}</code>
-                              </>
-                            )}
-                          </div>
-                          <small>{modes[b.mode]}</small>
+                              </div>
+                              <span className="fresh">仅关注</span>
+                            </>
+                          ) : (
+                            <>
+                              <div className="versions">
+                                <code>
+                                  {t.local?.normalized ??
+                                    b.last_known_version ??
+                                    "未知"}
+                                  {!t.local && b.last_known_version
+                                    ? "（上次）"
+                                    : ""}
+                                </code>
+                                {!ready(r) &&
+                                  t.latest &&
+                                  (held(r) ||
+                                    t.status === "UpdateAvailable") && (
+                                    <code className="accent">
+                                      {held(r) ? "上次 " : "新版 "}
+                                      {t.latest}
+                                    </code>
+                                  )}
+                                {ready(r) && (
+                                  <>
+                                    <ArrowRight size={13} />
+                                    <code className="accent">{t.latest}</code>
+                                  </>
+                                )}
+                              </div>
+                              <small>{modes[b.mode]}</small>
+                            </>
+                          )}
                         </div>
                         <Status
                           paused={held(r) ? paused : !filesAllowed(r)}
@@ -1203,7 +1257,20 @@ export function App() {
                           event={event}
                         />
                         <div className="actions">
-                          {!b.verified ? (
+                          {b.watch ? (
+                            b.watch.latest_version !== b.watch.seen_version ? (
+                              <button
+                                className="small tint"
+                                disabled={disabled}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  markSeen(b.id);
+                                }}
+                              >
+                                标记已读
+                              </button>
+                            ) : null
+                          ) : !b.verified ? (
                             <>
                               <button
                                 className="small tint"
@@ -1391,6 +1458,14 @@ export function App() {
           row={current}
           event={lastEvent(current, events[drawer])}
           onClose={() => select("")}
+          onSeen={() => markSeen(drawer)}
+          onInstall={() => {
+            select("");
+            modal({
+              tab: "github",
+              initial: { repository: current.binding.repository },
+            });
+          }}
           onEdit={() => editRow(drawer)}
           onCheck={() => check(drawer)}
           paused={!filesAllowed(current)}
@@ -1426,7 +1501,9 @@ export function App() {
               await api.remove(drawer);
               select("");
               await refresh();
-              return "已从列表移除，软件仍保留在本机";
+              return current.binding.watch
+                ? "已取消关注"
+                : "已从列表移除，软件仍保留在本机";
             })
           }
           {...{ disabled, run }}
@@ -1436,8 +1513,6 @@ export function App() {
         <Editor
           {...edit}
           initialTab={edit.tab}
-          installerMode={data.settings.installer_mode}
-          onSetInstallerMode={setInstallerMode}
           onInstalled={async (msg, appId) => {
             await refresh();
             go(0);

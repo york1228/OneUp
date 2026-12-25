@@ -279,6 +279,50 @@ impl GitHubReleaseSource {
         }
     }
 
+    pub(crate) async fn watch_version(&self, repo: &str, force: bool) -> Result<Check, String> {
+        let cached = self.cached(repo, false)?;
+        let public = self.web_access(false, &cached) == WebAccess::Public;
+        if !force
+            && !cached.stale
+            && cached.problem.is_none()
+            && cached.bytes.is_none()
+            && cached.web_tag.is_none()
+            && recent(cached.checked_at, self.now(), TTL)
+        {
+            return Ok(Check {
+                release: None,
+                candidate: None,
+                reused: true,
+            });
+        }
+        if public
+            && !force
+            && cached.web_tag.is_some()
+            && recent(cached.checked_at, self.now(), TTL)
+            && cached.problem.is_none()
+            && !cached.stale
+        {
+            return self.discover(repo, false).await;
+        }
+        match self.check_release(repo, false, force).await {
+            Ok(check) if check.release.is_none() && cached.bytes.is_none() => {
+                if let Some(db) = &self.cache {
+                    db.record_check(&self.key(repo, false), self.now(), None, None)
+                        .map_err(|e| e.to_string())?;
+                }
+                Ok(check)
+            }
+            Err(e)
+                if public
+                    && matches!(e.as_str(), DEFERRED | PAUSED)
+                    && self.read_limit()?.web_retry_at.is_none() =>
+            {
+                self.discover(repo, force).await
+            }
+            result => result,
+        }
+    }
+
     pub(crate) async fn bound_version(
         &self,
         repo: &str,

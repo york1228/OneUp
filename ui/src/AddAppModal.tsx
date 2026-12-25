@@ -34,8 +34,7 @@ import { modes, stages } from "./zh";
 const INSTALL_ID = "__github_install__";
 
 export function GitHubInstallPanel({
-  installerMode,
-  onSetInstallerMode,
+  initialRepo = "",
   onClose,
   onInstalled,
   onOpenApp,
@@ -43,8 +42,7 @@ export function GitHubInstallPanel({
   onSwitchManual,
   disabled,
 }: {
-  installerMode: Settings["installer_mode"];
-  onSetInstallerMode: (mode: Settings["installer_mode"]) => void;
+  initialRepo?: string;
   onClose: () => void;
   onInstalled: (message: string, appId?: string) => Promise<void>;
   onOpenApp: (appId: string) => void;
@@ -52,7 +50,11 @@ export function GitHubInstallPanel({
   onSwitchManual: (repo: string) => void;
   disabled: boolean;
 }) {
-  const [url, setUrl] = useState("");
+  const [url, setUrl] = useState(initialRepo);
+  const [install, setInstall] = useState(false);
+  const [installerMode, setInstallerMode] =
+    useState<Settings["installer_mode"]>("Interactive");
+  const [silentDir, setSilentDir] = useState("");
   const [clipHint, setClipHint] = useState<{
     raw: string;
     label: string;
@@ -69,6 +71,10 @@ export function GitHubInstallPanel({
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (initialRepo) {
+      void inspect(initialRepo);
+      return;
+    }
     inputRef.current?.focus();
     let canceled = false;
     navigator.clipboard
@@ -106,7 +112,11 @@ export function GitHubInstallPanel({
     try {
       const result = await api.inspectGitHub(target);
       setPreview(result);
-      const first = result.candidates.find((c) => c.recommended) ?? result.candidates[0];
+      setInstall(!!initialRepo && result.candidates.length > 0);
+      setInstallerMode("Interactive");
+      setSilentDir(result.suggested_dir ?? "");
+      const first =
+        result.candidates.find((c) => c.recommended) ?? result.candidates[0];
       setSelectedName(first?.name ?? "");
       setInstallDir(result.default_install_dir);
     } catch (err) {
@@ -123,9 +133,27 @@ export function GitHubInstallPanel({
     void inspect(clipHint.raw);
   };
 
+  const installer = selected?.mode.endsWith("Installer");
+  const subscribe = async () => {
+    if (!preview) return;
+    setInstalling(true);
+    setInstallError("");
+    try {
+      const id = await api.subscribe(
+        preview.release_url,
+        preview.release_notes,
+      );
+      await onInstalled("已关注 " + preview.repository, id);
+      onClose();
+    } catch (err) {
+      setInstallError(reason(String(err)));
+    } finally {
+      setInstalling(false);
+    }
+  };
   const pickInstallDir = async () => {
     const chosen = await api.pick(true);
-    if (chosen) setInstallDir(chosen);
+    if (chosen) (installer ? setSilentDir : setInstallDir)(chosen);
   };
 
   const startInstall = async () => {
@@ -160,10 +188,16 @@ export function GitHubInstallPanel({
         install_dir:
           selected.mode === "Portable" || selected.mode === "SingleBinaryCli"
             ? installDir.trim() || null
-            : null,
+            : installerMode === "Silent"
+              ? silentDir.trim() || null
+              : null,
+        installer_mode: installerMode,
         display_name: preview.repo_name,
       });
-      await onInstalled(result.message, result.registered ? result.app_id : undefined);
+      await onInstalled(
+        result.message,
+        result.registered ? result.app_id : undefined,
+      );
       onClose();
     } catch (err) {
       setInstallError(reason(String(err)));
@@ -194,8 +228,9 @@ export function GitHubInstallPanel({
             aria-label="GitHub 仓库或发布页链接"
             placeholder="粘贴 github.com/owner/repo、Release 链接或 owner/repo"
             value={url}
-            disabled={installing}
+            disabled={busy}
             onChange={(e) => {
+              setPreview(null);
               setUrl(e.target.value);
               if (inspectError) setInspectError("");
             }}
@@ -219,7 +254,7 @@ export function GitHubInstallPanel({
           ) : (
             <Search size={15} />
           )}
-          {inspecting ? "识别中…" : "识别校验"}
+          {inspecting ? "识别中…" : "识别项目"}
         </button>
       </div>
 
@@ -245,8 +280,9 @@ export function GitHubInstallPanel({
       {!preview && !inspecting && !inspectError && (
         <div className="gh-empty-hint">
           <p>
-            支持粘贴任意 GitHub 仓库、Releases 或指定标签页链接，自动匹配适合本机的
-            Windows 安装包、核对 SHA-256 校验值，并在安装完成后纳入 OneUp 追踪。
+            支持粘贴任意 GitHub 仓库、Releases
+            或指定标签页链接，自动匹配适合本机的 Windows
+            安装包。也可以仅关注发布动态，无需下载或安装。
           </p>
           <button
             type="button"
@@ -265,7 +301,7 @@ export function GitHubInstallPanel({
             <div className="between">
               <div className="gh-meta-title">
                 <strong>{preview.repository}</strong>
-                <code className="gh-tag">{preview.tag_name}</code>
+                <code className="gh-tag">{preview.tag_name || "尚未发布"}</code>
                 {preview.published_at && (
                   <small>{formatPublishDate(preview.published_at)}</small>
                 )}
@@ -281,14 +317,48 @@ export function GitHubInstallPanel({
             </div>
             {preview.used_web_fallback && (
               <small className="block mt-1">
-                当前 API 额度已用完，已通过公开网页安全读取并核对摘要。
+                当前 API 额度已用完，版本信息来自 GitHub 公开发布页。
               </small>
             )}
             {preview.release_notes && (
-              <p className="gh-notes-snippet">{preview.release_notes}</p>
+              <p className="gh-notes-snippet">
+                {preview.release_notes.slice(0, 600)}
+                {preview.release_notes.length > 600 ? "…" : ""}
+              </p>
             )}
           </div>
 
+          <div className="add-mode-tabs" role="group" aria-label="项目操作">
+            <button
+              className={"add-mode-tab" + (!install ? " active" : "")}
+              disabled={busy}
+              aria-pressed={!install}
+              onClick={() => {
+                setInstall(false);
+                setInstallError("");
+              }}
+            >
+              仅关注更新
+            </button>
+            <button
+              className={"add-mode-tab" + (install ? " active" : "")}
+              disabled={busy || !preview.candidates.length}
+              aria-pressed={install}
+              onClick={() => {
+                setInstall(true);
+                setInstallError("");
+              }}
+            >
+              安装到本机
+            </button>
+          </div>
+          {!install && (
+            <p>
+              只提醒新发布，不会下载或安装软件。
+              {!preview.candidates.length &&
+                "此版本暂无兼容的 Windows 安装包。"}
+            </p>
+          )}
           {preview.local_state.status !== "NotInstalled" && (
             <div
               className={
@@ -314,8 +384,9 @@ export function GitHubInstallPanel({
                   <>
                     <strong>
                       <Check size={14} strokeWidth={2.5} />
-                      本机版本较新（{preview.local_state.local_version} &gt;{" "}
-                      {preview.local_state.latest_version}）
+                      本机版本较新（{
+                        preview.local_state.local_version
+                      } &gt; {preview.local_state.latest_version}）
                     </strong>
                     <small>
                       {preview.local_state.name} 已在 OneUp 追踪列表中。
@@ -349,7 +420,11 @@ export function GitHubInstallPanel({
                     disabled={installing}
                     onClick={() => {
                       onClose();
-                      onUpgradeApp(preview.local_state.status === "UpdateAvailable" ? preview.local_state.app_id : "");
+                      onUpgradeApp(
+                        preview.local_state.status === "UpdateAvailable"
+                          ? preview.local_state.app_id
+                          : "",
+                      );
                     }}
                   >
                     前往升级
@@ -375,129 +450,129 @@ export function GitHubInstallPanel({
             </div>
           )}
 
-          {preview.candidates.length === 0 ? (
-            <div className="gh-alert amber">
-              <AlertTriangle size={15} />
-              <span>
-                此版本未检测到兼容的 Windows 安装包，请前往发布页手动查看。
-              </span>
-            </div>
-          ) : (
-            <div className="gh-candidates">
-              <div className="gh-section-label">选择 Windows 安装包</div>
-              {preview.candidates.map((c) => {
-                const verified = isChecksumVerified(c.checksum);
-                const active = selected?.name === c.name;
-                return (
-                  <label
-                    key={c.name}
-                    className={"gh-candidate" + (active ? " active" : "")}
-                  >
-                    <input
-                      type="radio"
-                      name="gh_candidate"
-                      checked={active}
-                      disabled={installing}
-                      onChange={() => setSelectedName(c.name)}
-                    />
-                    <div className="min-w-0 flex-1">
-                      <div className="gh-cand-head">
-                        <span className="gh-cand-badge">{c.label}</span>
-                        <span
-                          className={
-                            "gh-sum-badge " + (verified ? "ok" : "warn")
-                          }
-                        >
-                          {verified ? (
-                            <ShieldCheck size={12} />
-                          ) : (
-                            <AlertTriangle size={12} />
-                          )}
-                          {c.checksum === "OfficialDigest"
-                            ? "官方 SHA-256 校验就绪"
-                            : c.checksum === "ManifestMatched"
-                              ? "校验清单已匹配"
-                              : "未提供校验信息"}
-                        </span>
-                      </div>
-                      <code className="gh-cand-name">{c.name}</code>
-                    </div>
-                  </label>
-                );
-              })}
-            </div>
-          )}
-
-          {selected && !isChecksumVerified(selected.checksum) && (
-            <div className="gh-alert amber" role="status">
-              <AlertTriangle size={15} />
-              <span>
-                {selected.checksum_note}
-                {" "}
-                <button
-                  type="button"
-                  className="link"
-                  onClick={() => void api.external(preview.release_url)}
-                >
-                  前往发布页下载 ↗
-                </button>
-              </span>
-            </div>
-          )}
-
-          {selected &&
-            isChecksumVerified(selected.checksum) &&
-            (selected.mode === "Portable" ||
-              selected.mode === "SingleBinaryCli") && (
-              <div className="gh-dir-box">
-                <div className="gh-section-label">安装目录</div>
-                <div className="gh-dir-row">
-                  <input
-                    type="text"
-                    value={installDir}
-                    disabled={installing}
-                    onChange={(e) => setInstallDir(e.target.value)}
-                    aria-label="安装目录"
-                  />
-                  <button
-                    type="button"
-                    disabled={installing}
-                    onClick={() => void pickInstallDir()}
-                  >
-                    <FolderOpen size={14} />
-                    选择
-                  </button>
-                </div>
-                <small>
-                  校验通过后将安全解压并自动注册为「{modes[selected.mode]}」。
-                </small>
-              </div>
-            )}
-
-          {selected &&
-            isChecksumVerified(selected.checksum) &&
-            (selected.mode === "UserInstaller" ||
-              selected.mode === "SystemInstaller") && (
-              <div className="gh-mode-row">
-                <span className="gh-section-label mb-0">安装方式</span>
-                <div className="actions">
-                  {(["Silent", "Interactive"] as const).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      className={
-                        "small " + (installerMode === m ? "tint" : "")
-                      }
-                      disabled={installing}
-                      onClick={() => onSetInstallerMode(m)}
+          {install && preview.local_state.status === "NotInstalled" && (
+            <>
+              <div className="gh-candidates">
+                <div className="gh-section-label">选择 Windows 安装包</div>
+                {preview.candidates.map((c) => {
+                  const verified = isChecksumVerified(c.checksum);
+                  const active = selected?.name === c.name;
+                  return (
+                    <label
+                      key={c.name}
+                      className={"gh-candidate" + (active ? " active" : "")}
                     >
-                      {m === "Silent" ? "静默安装" : "弹出向导"}
-                    </button>
-                  ))}
-                </div>
+                      <input
+                        type="radio"
+                        name="gh_candidate"
+                        checked={active}
+                        disabled={installing}
+                        onChange={() => setSelectedName(c.name)}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="gh-cand-head">
+                          <span className="gh-cand-badge">{c.label}</span>
+                          <span
+                            className={
+                              "gh-sum-badge " + (verified ? "ok" : "warn")
+                            }
+                          >
+                            {verified ? (
+                              <ShieldCheck size={12} />
+                            ) : (
+                              <AlertTriangle size={12} />
+                            )}
+                            {c.checksum === "OfficialDigest"
+                              ? "官方 SHA-256 校验就绪"
+                              : c.checksum === "ManifestMatched"
+                                ? "校验清单已匹配"
+                                : "未提供校验信息"}
+                          </span>
+                        </div>
+                        <code className="gh-cand-name">{c.name}</code>
+                      </div>
+                    </label>
+                  );
+                })}
               </div>
-            )}
 
+              {selected && !isChecksumVerified(selected.checksum) && (
+                <div className="gh-alert amber" role="status">
+                  <AlertTriangle size={15} />
+                  <span>
+                    {selected.checksum_note}{" "}
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => void api.external(preview.release_url)}
+                    >
+                      前往发布页下载 ↗
+                    </button>
+                  </span>
+                </div>
+              )}
+
+              {selected &&
+                isChecksumVerified(selected.checksum) &&
+                (selected.mode === "UserInstaller" ||
+                  selected.mode === "SystemInstaller") && (
+                  <div className="gh-mode-row">
+                    <span className="gh-section-label mb-0">安装方式</span>
+                    <div className="actions">
+                      {(["Silent", "Interactive"] as const).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          className={
+                            "small " + (installerMode === m ? "tint" : "")
+                          }
+                          disabled={installing}
+                          onClick={() => setInstallerMode(m)}
+                        >
+                          {m === "Silent" ? "静默安装" : "弹出向导"}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+              {selected &&
+                isChecksumVerified(selected.checksum) &&
+                (!installer || installerMode === "Silent") && (
+                  <div className="gh-dir-box">
+                    <div className="gh-section-label">安装位置</div>
+                    <div className="gh-dir-row">
+                      <input
+                        type="text"
+                        value={installer ? silentDir : installDir}
+                        disabled={installing}
+                        onChange={(e) =>
+                          (installer ? setSilentDir : setInstallDir)(
+                            e.target.value,
+                          )
+                        }
+                        aria-label="安装位置"
+                      />
+                      <button
+                        type="button"
+                        disabled={installing}
+                        onClick={() => void pickInstallDir()}
+                      >
+                        <FolderOpen size={14} />
+                        选择文件夹
+                      </button>
+                    </div>
+                    <small>
+                      {installer ? (
+                        "留空使用安装包默认位置。若无法确认支持指定目录，将停止安装，请切换为「弹出向导」。"
+                      ) : (
+                        <>校验通过后将自动注册为「{modes[selected.mode]}」。</>
+                      )}
+                    </small>
+                  </div>
+                )}
+            </>
+          )}
           {installing && progress && (
             <div className="gh-progress" role="status">
               <div className="between">
@@ -542,7 +617,18 @@ export function GitHubInstallPanel({
             <button type="button" disabled={installing} onClick={onClose}>
               取消
             </button>
-            {selected && isChecksumVerified(selected.checksum) ? (
+            {!install ? (
+              <button
+                type="button"
+                className="primary"
+                disabled={busy || preview.watching}
+                onClick={() => void subscribe()}
+              >
+                {preview.watching ? "已关注" : "加入关注"}
+              </button>
+            ) : preview.local_state.status !==
+              "NotInstalled" ? null : selected &&
+              isChecksumVerified(selected.checksum) ? (
               <button
                 type="button"
                 className="primary"

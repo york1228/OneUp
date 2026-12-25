@@ -85,6 +85,8 @@ command!(set_public_web(d,repositories:Vec<String>,enabled:bool)->(){d.set_publi
 command!(verify_apps(d,ids:Vec<String>)->(){d.store.verify(&ids)});
 command!(detect_installation(_d,path:PathBuf)->(PathBuf,InstallMode){Ok(scanner::selected(&path,None)?)});
 command!(add_manual_app(d,binding:Binding)->String{d.save(None,binding).await});
+command!(subscribe_release(d,url:String,notes:String)->String{d.subscribe(&url,notes)});
+command!(mark_watch_seen(d,id:String)->(){d.store.mark_watch_seen(&id)});
 command!(inspect_github_install(d,url:String)->oneup_core::github_install::GitHubInstallPreview{d.inspect_github_install(&url).await});
 command!(install_from_github_release(d,app:AppHandle,request:oneup_core::github_install::InstallRequest)->oneup_core::github_install::InstallResult{
     let lock=app.state::<UpdateLock>();
@@ -267,6 +269,8 @@ fn main() {
             verify_apps,
             detect_installation,
             add_manual_app,
+            subscribe_release,
+            mark_watch_seen,
             inspect_github_install,
             install_from_github_release,
             update_app_config,

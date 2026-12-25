@@ -3,7 +3,7 @@ CREATE TABLE IF NOT EXISTS managed_apps (
     install_mode TEXT NOT NULL, install_path TEXT NOT NULL, executable_path TEXT NOT NULL COLLATE NOCASE UNIQUE,
     asset_pattern TEXT, variant_rule TEXT, include_prerelease INTEGER NOT NULL,
     skipped_version TEXT, preserve_patterns TEXT NOT NULL, last_known_version TEXT,
-    confidence TEXT, evidence_json TEXT, verified INTEGER NOT NULL DEFAULT 1, created_at INTEGER DEFAULT (unixepoch()), updated_at INTEGER DEFAULT (unixepoch())
+    watch_json TEXT, confidence TEXT, evidence_json TEXT, verified INTEGER NOT NULL DEFAULT 1, created_at INTEGER DEFAULT (unixepoch()), updated_at INTEGER DEFAULT (unixepoch())
 );
 CREATE TABLE IF NOT EXISTS ignored_apps (identifier TEXT PRIMARY KEY COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS app_settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL);

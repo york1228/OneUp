@@ -317,12 +317,20 @@ impl GitHubReleaseSource {
                 let published_at = raw["published_at"].as_str().map(str::to_owned);
                 let release: Release =
                     serde_json::from_value(raw).map_err(|_| "发布信息不完整".to_owned())?;
+                if self.scope == "public"
+                    && let Some(db) = &self.cache
+                {
+                    db.remember_public(&[self.key(repo, false)])
+                        .map_err(|e| e.to_string())?;
+                }
                 Ok(Some((release, notes, published_at, false)))
             }
             Ok(None) => Ok(None),
             Ok(Some((_, None))) => Err("无法读取发布信息".into()),
             Err(e)
                 if matches!(e.as_str(), DEFERRED | PAUSED)
+                    && self.scope == "public"
+                    && self.cached(repo, false)?.web_enabled != Some(false)
                     && self.read_limit()?.web_retry_at.is_none() =>
             {
                 let resolved_tag = match tag {
@@ -334,16 +342,28 @@ impl GitHubReleaseSource {
                         t
                     }
                 };
-                let release = self
-                    .fetch_expanded_public(repo, &resolved_tag)
-                    .await
-                    .map_err(|err| {
-                        if err == INVALID {
-                            "当前 GitHub API 额度已用完，且发布页未提供完整的 SHA-256 校验信息，建议前往发布页手动下载或绑定 GitHub 令牌后重试".to_owned()
-                        } else {
-                            err
+                // An unverified asset list can never authorize installation. A valid
+                // latest redirect still suffices for a release subscription.
+                let release = match self.fetch_expanded_public(repo, &resolved_tag).await {
+                    Ok(r) => r,
+                    Err(error)
+                        if tag.is_none()
+                            || (error == INVALID
+                                && self.probe(repo).await?.as_deref() == Some(&resolved_tag)) =>
+                    {
+                        Release {
+                            tag_name: resolved_tag,
+                            assets: vec![],
                         }
-                    })?;
+                    }
+                    Err(error) => return Err(error),
+                };
+                if self.scope == "public"
+                    && let Some(db) = &self.cache
+                {
+                    db.remember_public(&[self.key(repo, false)])
+                        .map_err(|e| e.to_string())?;
+                }
                 Ok(Some((release, None, None, true)))
             }
             Err(e) => Err(e),

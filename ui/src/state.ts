@@ -5,6 +5,7 @@ export const discovered = (row: Row) =>
   !!row.report.latest &&
   !["Deferred", "Limited", "Unchecked", "Failed"].includes(row.check_state);
 export const ready = (row: Row) =>
+  !row.binding?.watch &&
   !row.version_only &&
   !row.report.error &&
   discovered(row) &&
@@ -46,6 +47,8 @@ export function matches(row: Row, event: Progress | undefined, tab: number) {
         !row.version_only &&
         ["Current", "Ahead"].includes(row.report.status)
       );
+    case 5:
+      return !!row.binding?.watch;
     case 4:
       return abnormal(row, event);
     default:
@@ -132,10 +135,14 @@ export function summary(events: Progress[], name?: string) {
 }
 
 export function selection(rows: Row[], ids: string[], updates: Row[]) {
-  const picked = rows.filter((r) => ids.includes(r.binding.id));
+  const picked = rows.filter(
+    (r) => !r.binding.watch && ids.includes(r.binding.id),
+  );
   return {
     picked,
-    targets: picked.length ? picked.filter(ready) : updates,
+    targets: picked.length
+      ? picked.filter(ready)
+      : updates.filter((r) => !r.binding.watch),
     unverified: picked.filter((r) => !r.binding.verified),
   };
 }

@@ -272,6 +272,37 @@ export function SettingsPage({
           ))}
         </div>
       </section>
+      <section className="panel">
+        <h3>默认新装目录</h3>
+        <p>
+          新装便携版和命令行工具时，会在此目录下按仓库名创建子目录。静默新装也会建议使用该位置。已有软件的更新不受影响。
+        </p>
+        <div className="between path">
+          <code>{s.default_install_dir || "未设置"}</code>
+          <div className="actions">
+            <button
+              onClick={() =>
+                run("选择文件夹", async () => {
+                  const path = await api.pick(true);
+                  if (path) {
+                    await api.settings({ ...s, default_install_dir: path });
+                    await refresh();
+                  }
+                })
+              }
+            >
+              <FolderPlus />
+              选择文件夹
+            </button>
+            <button
+              disabled={!s.default_install_dir}
+              onClick={() => save({ default_install_dir: null })}
+            >
+              清空
+            </button>
+          </div>
+        </div>
+      </section>
       <CacheCard {...{ run, refresh, data, disabled, onOpenApp }} />
       <section className="panel">
         <div className="between">
@@ -340,9 +371,7 @@ export function SettingsPage({
             <KeyRound />
             网络与 GitHub 令牌
           </h3>
-          <span
-            className={"status " + (data.token_saved ? "g2" : "")}
-          >
+          <span className={"status " + (data.token_saved ? "g2" : "")}>
             <i />
             {statusLabel}
           </span>
@@ -383,7 +412,10 @@ export function SettingsPage({
                 </button>
               )}
             </div>
-            <small>零敏感权限，仅提升公开仓库读取额度至 5,000 次/小时，安全保存于 Windows 凭据管理器。</small>
+            <small>
+              零敏感权限，仅提升公开仓库读取额度至 5,000 次/小时，安全保存于
+              Windows 凭据管理器。
+            </small>
             {!isOAuth && (
               <div className="actions mt-3">
                 <button
@@ -404,10 +436,15 @@ export function SettingsPage({
             <div className="mt-3">
               <DeviceFlowStatus flow={flow} compact />
             </div>
-            <details className="oauth-guide" open={data.oauth_available === false}>
+            <details
+              className="oauth-guide"
+              open={data.oauth_available === false}
+            >
               <summary>想用自己的 OAuth App？查看创建步骤</summary>
               <p>
-                普通用户不需要自己创建，直接点「一键登录 GitHub」或下方「去创建 GitHub Token」即可。以下仅给自编译源码或想使用独立 OAuth App 的用户参考。
+                普通用户不需要自己创建，直接点「一键登录 GitHub」或下方「去创建
+                GitHub Token」即可。以下仅给自编译源码或想使用独立 OAuth App
+                的用户参考。
               </p>
               <ol>
                 <li>
@@ -425,19 +462,25 @@ export function SettingsPage({
                   >
                     github.com/settings/applications/new
                   </button>
-                  （或右上角头像 → Settings → 左侧最底部 Developer settings → OAuth Apps → New OAuth App）。
+                  （或右上角头像 → Settings → 左侧最底部 Developer settings →
+                  OAuth Apps → New OAuth App）。
                 </li>
                 <li>
-                  照抄填写：Application name 填 <code>OneUp</code>，Homepage URL 填{" "}
-                  <code>https://github.com/york1228/OneUp</code>，Application description 填{" "}
-                  <code>Windows GitHub 软件一键更新工具</code>（选填），Authorization callback URL 填{" "}
-                  <code>http://localhost</code>（必填占位项，桌面端设备登录实际用不到）。
+                  照抄填写：Application name 填 <code>OneUp</code>，Homepage URL
+                  填 <code>https://github.com/york1228/OneUp</code>，Application
+                  description 填 <code>Windows GitHub 软件一键更新工具</code>
+                  （选填），Authorization callback URL 填{" "}
+                  <code>http://localhost</code>
+                  （必填占位项，桌面端设备登录实际用不到）。
                 </li>
                 <li>
-                  <strong>务必勾选 Enable Device Flow</strong>；<strong>不需要</strong>点击生成 Client Secret（桌面端设备登录只用公开的 Client ID）。
+                  <strong>务必勾选 Enable Device Flow</strong>；
+                  <strong>不需要</strong>点击生成 Client
+                  Secret（桌面端设备登录只用公开的 Client ID）。
                 </li>
                 <li>
-                  拿到以 <code>Ov23li...</code> 开头的 Client ID 后，启动或编译时设置环境变量{" "}
+                  拿到以 <code>Ov23li...</code> 开头的 Client ID
+                  后，启动或编译时设置环境变量{" "}
                   <code>ONEUP_GITHUB_CLIENT_ID</code>，或直接填入源码{" "}
                   <code>crates/oneup-core/src/oauth.rs</code> 的{" "}
                   <code>GITHUB_OAUTH_CLIENT_ID</code> 常量。
@@ -459,7 +502,10 @@ export function SettingsPage({
                 <ExternalLink size={12} />
               </button>
             </div>
-            <small>1. 打开预填页 → 2. 拉到底点 Generate token → 3. 复制粘回下方保存（零敏感权限）。</small>
+            <small>
+              1. 打开预填页 → 2. 拉到底点 Generate token → 3.
+              复制粘回下方保存（零敏感权限）。
+            </small>
             <form
               className="actions mt-3"
               onSubmit={(e) => {

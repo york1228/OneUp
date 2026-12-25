@@ -17,11 +17,65 @@ pub struct InstallerPlan {
     pub elevated: bool,
 }
 impl InstallerPlan {
+    pub fn fresh(
+        path: &Path,
+        name: &str,
+        mode: InstallMode,
+        execution: InstallerExecutionMode,
+        dir: Option<&Path>,
+    ) -> Result<Self> {
+        // For a requested destination, never infer support from a filename.
+        let custom = dir.is_some() && execution == InstallerExecutionMode::Silent;
+        let lower = name.to_ascii_lowercase();
+        let msi = lower.ends_with(".msi");
+        if custom && !msi && (lower.contains("squirrel") || lower.contains("velopack")) {
+            bail!("该安装包不支持静默指定目录，建议切换为「弹出向导」自选安装位置");
+        }
+        let mut plan = Self::classify(path, name, mode, execution, custom)?;
+        if let Some(dir) = dir.filter(|_| custom) {
+            cache::validate_path(dir)?;
+            let value = dir.to_str().context("安装位置无效")?;
+            ensure!(
+                !value.contains(['"', '\r', '\n', '\0']) && !value.ends_with(' '),
+                "安装位置无效"
+            );
+            let value = value.trim_end_matches(['\\', '/']);
+            ensure!(dir.parent().is_some(), "请选择磁盘下的子目录");
+            plan.args.push(match plan.flavor {
+                InstallerFlavor::Nsis => format!("/D={value}"),
+                InstallerFlavor::Inno => format!("/DIR=\"{value}\""),
+                InstallerFlavor::Msi => format!("INSTALLDIR=\"{value}\""),
+                InstallerFlavor::Standard => {
+                    bail!("该安装包不支持静默指定目录，建议切换为「弹出向导」自选安装位置")
+                }
+            });
+        }
+        Ok(plan)
+    }
+    #[cfg(windows)]
+    pub(super) fn raw_directory(&self, arg: &str) -> bool {
+        match self.flavor {
+            InstallerFlavor::Nsis => arg.starts_with("/D="),
+            InstallerFlavor::Inno => arg.starts_with("/DIR=\""),
+            InstallerFlavor::Msi => arg.starts_with("INSTALLDIR=\""),
+            _ => false,
+        }
+    }
+
     pub fn detect(
         path: &Path,
         name: &str,
         mode: InstallMode,
         execution: InstallerExecutionMode,
+    ) -> Result<Self> {
+        Self::classify(path, name, mode, execution, false)
+    }
+    fn classify(
+        path: &Path,
+        name: &str,
+        mode: InstallMode,
+        execution: InstallerExecutionMode,
+        custom: bool,
     ) -> Result<Self> {
         let mut head = vec![];
         File::open(path)?
@@ -32,9 +86,13 @@ impl InstallerPlan {
         let elevated = mode == InstallMode::SystemInstaller;
         let flavor = if name.ends_with(".msi") {
             InstallerFlavor::Msi
-        } else if text.contains("inno setup") || name.contains("inno") {
+        } else if custom && (text.contains("squirrel") || text.contains("velopack")) {
+            InstallerFlavor::Standard
+        } else if text.contains("inno setup") || (!custom && name.contains("inno")) {
             InstallerFlavor::Inno
-        } else if text.contains("nullsoft") || text.contains("nsis error") || name.contains("nsis")
+        } else if text.contains("nullsoft")
+            || text.contains("nsis error")
+            || (!custom && name.contains("nsis"))
         {
             InstallerFlavor::Nsis
         } else {
@@ -106,11 +164,17 @@ impl InstallerLauncher for NativeLauncher {
             #[cfg(not(windows))]
             bail!("Windows required");
         }
-        Ok(std::process::Command::new(&plan.path)
-            .args(&plan.args)
-            .status()?
-            .code()
-            .context("Installer terminated")? as u32)
+        let mut command = std::process::Command::new(&plan.path);
+        for arg in &plan.args {
+            #[cfg(windows)]
+            if plan.raw_directory(arg) {
+                use std::os::windows::process::CommandExt;
+                command.raw_arg(arg);
+                continue;
+            }
+            command.arg(arg);
+        }
+        Ok(command.status()?.code().context("Installer terminated")? as u32)
     }
 }
 
@@ -194,4 +258,55 @@ mod tests {
         }
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn fresh_install_directory_arguments() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("installer.exe");
+    let dir = tmp.path().join("My Apps");
+    let build = |name, execution| {
+        InstallerPlan::fresh(
+            &path,
+            name,
+            InstallMode::UserInstaller,
+            execution,
+            Some(&dir),
+        )
+    };
+    use InstallerExecutionMode::{Interactive, Silent};
+    fs::write(&path, b"Nullsoft")?;
+    assert_eq!(
+        build("setup.exe", Silent)?.args,
+        ["/S".to_owned(), format!("/D={}", dir.display())]
+    );
+    assert!(build("setup.exe", Interactive)?.args.is_empty());
+    assert!(build("VelopackSetup.exe", Silent).is_err());
+    #[cfg(windows)]
+    {
+        let plan = build("setup.exe", Silent)?;
+        assert!(plan.raw_directory(plan.args.last().unwrap()));
+        assert!(!plan.raw_directory("/S"));
+    }
+    fs::write(&path, b"Inno Setup")?;
+    let args = build("setup.exe", Silent)?.args;
+    assert_eq!(args.last(), Some(&format!("/DIR=\"{}\"", dir.display())));
+    assert!(args.contains(&"/VERYSILENT".into()));
+    let args = build("setup.msi", Silent)?.args;
+    assert_eq!(
+        args.last(),
+        Some(&format!("INSTALLDIR=\"{}\"", dir.display()))
+    );
+    assert!(args.contains(&"/qn".into()));
+    for marker in ["unknown", "Squirrel", "Velopack Nullsoft"] {
+        fs::write(&path, marker)?;
+        assert!(
+            build("nsis-setup.exe", Silent)
+                .unwrap_err()
+                .to_string()
+                .contains("不支持静默指定目录")
+        );
+    }
+    Ok(())
 }
