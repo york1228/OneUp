@@ -39,7 +39,8 @@ fn old_plan(a: &ManagedApp, r: &RollbackRecord, raw: Value) -> Result<UpdatePlan
         missing()
     );
     let digest = download::digest(&release, &asset)?;
-    let checksum_asset = download::discover(&release, &asset)?;
+    let checksum_candidates = download::candidates(&release, &asset)?;
+    let checksum_asset = (checksum_candidates.len() == 1).then(|| checksum_candidates[0].0.clone());
     Ok(UpdatePlan {
         app_id: a.id.clone(),
         mode: a.mode,
@@ -50,6 +51,7 @@ fn old_plan(a: &ManagedApp, r: &RollbackRecord, raw: Value) -> Result<UpdatePlan
         asset,
         checksum_digest: None,
         checksum_asset,
+        checksum_candidates,
         digest,
     })
 }

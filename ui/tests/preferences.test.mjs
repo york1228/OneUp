@@ -47,6 +47,10 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
     apps: [],
     quota: { remaining: null, limit: null },
     checks: [],
+    token_saved: false,
+    auth_kind: null,
+    github_login: null,
+    oauth_available: true,
     settings: {
       last_seen_app_version: pkg.version,
       installer_mode: "Silent",
@@ -62,12 +66,18 @@ async function renderApp(t, { theme = "system", desktop = true } = {}) {
   mockIPC(
     (cmd, args) => {
       switch (cmd) {
+        case "scan_local_apps":
+          if (db.scanHandler) return db.scanHandler();
+          return { items: [], quota: structuredClone(db.quota) };
         case "get_bootstrap_state":
           return {
             apps: structuredClone(db.apps),
             quota: structuredClone(db.quota),
             ignored: [],
-            token_saved: false,
+            token_saved: db.token_saved,
+            auth_kind: db.auth_kind,
+            github_login: db.github_login,
+            oauth_available: db.oauth_available,
             settings: structuredClone(db.settings),
           };
         case "list_managed_apps":
@@ -192,7 +202,8 @@ test("one banner survives reopen, counts independent failures and permits only o
   const banner = find(".check-notice");
   assert.match(banner.textContent, /1 款检查失败，2 款未检查/);
   assert.match(banner.textContent, /1 分/);
-  assert.ok(find('[aria-label="强制刷新全部软件"]').disabled);
+  assert.equal(find('[aria-label="强制刷新全部软件"]'), null);
+  assert.doesNotMatch(find("header").textContent, /强制刷新/);
   assert.equal(document.querySelectorAll(".row-reason").length, 1);
   assert.match(find(".row-reason").textContent, /程序路径无效/);
   assert.doesNotMatch(find("main").textContent, /0 项可更新/);
@@ -475,4 +486,186 @@ test("verified public digests keep single, selected and detail actions available
   await reload();
   assert.equal(byText("header button", "全部更新").disabled, true);
   assert.equal(byText("article button", "更新"), undefined);
+});
+
+test("missing checksum softens main row, unconfirmed apps hide checksum row errors, and Current version_only renders green 最新版", async (t) => {
+  const { db, reload } = await renderApp(t);
+  db.apps = [
+    {
+      binding: {
+        id: "missing",
+        name: "NoSumApp",
+        verified: true,
+        repository: "org/nosum",
+        executable: "nosum.exe",
+        mode: "UserInstaller",
+      },
+      report: {
+        status: "UpdateAvailable",
+        latest: "v2.0.0",
+        matched_asset: "NoSum-Setup.exe",
+        local: { normalized: "1.0.0" },
+        error: "作者未提供 SHA-256 校验信息，请前往发布页手动更新",
+        app: { updater_hints: [] },
+        evidence: [],
+      },
+      sources: [],
+      check_state: "Checked",
+      version_only: false,
+    },
+    {
+      binding: {
+        id: "fresh",
+        name: "FreshApp",
+        verified: false,
+        repository: "org/fresh",
+        executable: "fresh.exe",
+        mode: "UserInstaller",
+      },
+      report: {
+        status: "UpdateAvailable",
+        latest: "v2.0.0",
+        matched_asset: "Fresh-Setup.exe",
+        local: { normalized: "1.0.0" },
+        error: "存在多份可能适用的校验文件，请手动核对发布页",
+        app: { updater_hints: [] },
+        evidence: [],
+      },
+      sources: [],
+      check_state: "Checked",
+      version_only: false,
+    },
+    {
+      binding: {
+        id: "bad",
+        name: "BadDigestApp",
+        verified: true,
+        repository: "org/bad",
+        executable: "bad.exe",
+        mode: "UserInstaller",
+      },
+      report: {
+        status: "UpdateAvailable",
+        latest: "v2.0.0",
+        matched_asset: "Bad-Setup.exe",
+        local: { normalized: "1.0.0" },
+        error: "安装包摘要格式异常，请手动核对发布页",
+        app: { updater_hints: [] },
+        evidence: [],
+      },
+      sources: [],
+      check_state: "Checked",
+      version_only: false,
+    },
+    {
+      binding: {
+        id: "cur",
+        name: "CurrentApp",
+        verified: true,
+        repository: "org/cur",
+        executable: "cur.exe",
+        mode: "UserInstaller",
+      },
+      report: {
+        status: "Current",
+        latest: "v1.0.0",
+        local: { normalized: "1.0.0" },
+        error: null,
+        app: { updater_hints: [] },
+        evidence: [],
+      },
+      sources: [],
+      check_state: "Checked",
+      version_only: true,
+    },
+  ];
+  await reload();
+  const rowBy = (name) =>
+    [...document.querySelectorAll("article")].find((el) =>
+      el.textContent.includes(name),
+    );
+  assert.match(rowBy("NoSumApp").querySelector(".status").className, /\bg4\b/);
+  assert.equal(rowBy("NoSumApp").querySelector(".status").textContent, "需手动更新");
+  assert.equal(rowBy("NoSumApp").querySelector(".row-reason"), null);
+  assert.equal(rowBy("FreshApp").querySelector(".row-reason"), null);
+  assert.match(rowBy("BadDigestApp").querySelector(".status").className, /\bg3\b/);
+  assert.match(rowBy("BadDigestApp").querySelector(".row-reason").className, /\bdanger\b/);
+  assert.match(rowBy("CurrentApp").querySelector(".status").className, /\bg2\b/);
+  assert.equal(rowBy("CurrentApp").querySelector(".status").textContent, "最新版");
+  // Clicking NoSumApp opens drawer with calm amber explanation
+  await act(() => rowBy("NoSumApp").querySelector('[aria-label="查看 NoSumApp 详情"]').click());
+  const drawerError = find(".drawerbody p.amber");
+  assert.ok(drawerError && /作者未提供 SHA-256/.test(drawerError.textContent));
+});
+
+test("scan toolbar button stays highlighted while scanning and resets on completion and error", async (t) => {
+  const { db } = await renderApp(t);
+  let resolveScan;
+  db.scanHandler = () =>
+    new Promise((resolve) => {
+      resolveScan = () => resolve({ items: [], quota: { remaining: null, limit: null } });
+    });
+  const scanBtn = () =>
+    [...document.querySelectorAll("header .actions button")].find((b) =>
+      /扫描本机|扫描中…/.test(b.textContent),
+    );
+  await act(async () => {
+    scanBtn().click();
+  });
+  assert.equal(scanBtn().getAttribute("aria-busy"), "true");
+  assert.equal(scanBtn().textContent, "扫描中…");
+  assert.ok(scanBtn().querySelector(".animate-spin"));
+  await act(async () => {
+    resolveScan();
+  });
+  assert.equal(scanBtn().getAttribute("aria-busy"), null);
+  assert.equal(scanBtn().textContent, "扫描本机");
+  assert.equal(scanBtn().disabled, false);
+
+  // Error path resets cleanly too
+  db.scanHandler = () => Promise.reject(new Error("scan boom"));
+  await act(async () => {
+    scanBtn().click();
+  });
+  assert.equal(scanBtn().getAttribute("aria-busy"), null);
+  assert.equal(scanBtn().textContent, "扫描本机");
+  assert.equal(scanBtn().disabled, false);
+});
+
+test("settings shows 3-tier auth status, OAuth guide toggle, prefilled token link, and reopens onboarding", async (t) => {
+  const { db, reload } = await renderApp(t);
+  await click("nav button:last-child");
+  assert.match(find("#github-token").textContent, /当前：免登录 · 60次\/小时/);
+  assert.match(find("#github-token").textContent, /Enable Device Flow/);
+  assert.match(find("#github-token").textContent, /去创建 GitHub Token/);
+  assert.equal(find(".oauth-guide").open, false);
+
+  db.oauth_available = false;
+  await reload();
+  await click("nav button:last-child");
+  assert.equal(find(".oauth-guide").open, true);
+
+  db.oauth_available = true;
+  db.token_saved = true;
+  db.auth_kind = "OAuth";
+  db.github_login = "octocat";
+  await reload();
+  await click("nav button:last-child");
+  assert.match(find("#github-token").textContent, /已绑定 GitHub \(@octocat\) · 5,000次\/小时/);
+  assert.equal(find(".oauth-guide").open, false);
+
+  const reopen = [...document.querySelectorAll("button")].find((b) =>
+    b.textContent.includes("重新查看新手引导"),
+  );
+  assert.ok(reopen);
+  await act(() => reopen.click());
+  assert.ok(find('[role="dialog"][aria-label="欢迎使用 OneUp"]'));
+  await click(".ob-stepper button:nth-child(2)");
+  assert.match(find(".ob-slide-title").textContent, /先校验再静默安装/);
+  await click(".ob-stepper button:nth-child(3)");
+  assert.match(find(".ob-slide-title").textContent, /彻底告别限流/);
+  await click(".ob-auth-tab:nth-child(2)");
+  assert.match(find(".ob-foot .primary").textContent, /去创建 GitHub Token/);
+  await click(".ob-head button");
+  assert.equal(find('[role="dialog"][aria-label="欢迎使用 OneUp"]'), null);
 });

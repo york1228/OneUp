@@ -905,3 +905,103 @@ async fn no_anonymous_asset_probe_for_unknown_opted_out_private_or_failed_verifi
     f.counts("REST tag conflict", 0, 1);
     f.files(0, 0);
 }
+
+#[tokio::test]
+async fn smart_cache_bypass_on_settings_web_toggle_and_failure() {
+    let f = Fixture::new(1);
+    let s = f.source("fixture-token");
+    // Initial check populates cache.
+    f.desktop.check_with(None, false, &s).await.unwrap();
+    f.counts("initial", 0, 1);
+    // Repeat inside 5-minute TTL reuses cache.
+    f.advance(60);
+    f.desktop.check_with(None, false, &s).await.unwrap();
+    f.counts("ttl hit", 0, 0);
+    // Changing proxy marks cached checks stale and bypasses TTL without force=true.
+    let mut settings = f.desktop.store.settings().unwrap();
+    settings.proxy = ProxyMode::Direct;
+    f.desktop.store.set_settings(&settings).unwrap();
+    f.desktop.check_with(None, false, &s).await.unwrap();
+    f.counts("proxy changed bypass", 0, 1);
+    // Succeeding clears stale flag, so next repeat inside TTL reuses cache again.
+    f.advance(30);
+    f.desktop.check_with(None, false, &s).await.unwrap();
+    f.counts("ttl hit after recovery", 0, 0);
+    // Toggling public web mode marks that repo stale and bypasses TTL.
+    let anon = f.source("");
+    f.desktop.check_with(None, false, &anon).await.unwrap();
+    f.counts("anon initial", 1, 0);
+    f.desktop
+        .store
+        .allow_public_web(&[anon.key("org/app0", false)], false)
+        .unwrap();
+    f.desktop.check_with(None, false, &anon).await.unwrap();
+    f.counts("web toggle bypass", 0, 1);
+    // Recording a problem bypasses TTL even inside the 5-minute window.
+    f.desktop
+        .store
+        .record_check(
+            &s.key("org/app0", false),
+            f.clock.load(std::sync::atomic::Ordering::SeqCst),
+            None,
+            Some("boom"),
+        )
+        .unwrap();
+    f.desktop.check_with(None, false, &s).await.unwrap();
+    f.counts("problem bypass", 0, 1);
+}
+
+#[tokio::test]
+async fn self_update_falls_back_to_public_web_when_rest_quota_exhausted() {
+    let f = Fixture::new(0);
+    let s = exhausted(&f);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base = format!("http://{addr}");
+    let setup = "OneUp_9.9.9_x64-setup.exe";
+    let digest = format!("sha256:{}", "a".repeat(64));
+    let sums_digest = format!("sha256:{}", "b".repeat(64));
+    let html = format!(
+        r#"<div class="Box"><ul>
+<li class="Box-row"><a href="/york1228/OneUp/releases/download/v9.9.9/{setup}">{setup}</a><clipboard-copy id="clipboard-button-{digest}" aria-label="Copy to clipboard digest for {setup}" value="{digest}"></clipboard-copy><span class="Truncate-text">{digest}</span></li>
+<li class="Box-row"><a href="/york1228/OneUp/releases/download/v9.9.9/SHA256SUMS.txt">SHA256SUMS.txt</a><clipboard-copy id="clipboard-button-{sums_digest}" aria-label="Copy to clipboard digest for SHA256SUMS.txt" value="{sums_digest}"></clipboard-copy><span class="Truncate-text">{sums_digest}</span></li>
+</ul></div>"#
+    );
+    let server = std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for step in 0..2 {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            if step == 0 {
+                assert!(req.starts_with("HEAD /york1228/OneUp/releases/latest "));
+                write!(
+                    sock,
+                    "HTTP/1.1 302 Found\r\nLocation: https://github.com/york1228/OneUp/releases/tag/v9.9.9\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+                .unwrap();
+            } else {
+                assert!(req.starts_with("GET /york1228/OneUp/releases/expanded_assets/v9.9.9 "));
+                write!(
+                    sock,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}",
+                    html.len()
+                )
+                .unwrap();
+            }
+        }
+    });
+    let mut client = s;
+    client.mock = Some((base, f.clock.clone()));
+    let info = f.desktop.check_self_update_with(&client).await.unwrap();
+    server.join().unwrap();
+    assert_eq!(info.latest_version, "9.9.9");
+    assert!(info.update_available);
+    assert_eq!(info.asset_name.as_deref(), Some(setup));
+    assert!(
+        info.checksum_url
+            .as_deref()
+            .is_some_and(|u| u.ends_with("SHA256SUMS.txt"))
+    );
+}

@@ -284,6 +284,78 @@ impl GitHubReleaseSource {
         }
     }
 
+    pub(crate) async fn latest_self_release(
+        &self,
+        repo: &str,
+    ) -> Result<Option<(Release, String)>, String> {
+        let result = if self.primary_only() {
+            Err(DEFERRED.into())
+        } else {
+            self.read_release(repo, false, false).await
+        };
+        match result {
+            Ok(Some(raw)) => {
+                let notes = raw["body"].as_str().unwrap_or_default().to_owned();
+                let release: Release =
+                    serde_json::from_value(raw).map_err(|_| "发布信息不完整".to_owned())?;
+                Ok(Some((release, notes)))
+            }
+            Ok(None) => Ok(None),
+            Err(e)
+                if matches!(e.as_str(), DEFERRED | PAUSED)
+                    && self.read_limit()?.web_retry_at.is_none() =>
+            {
+                let Some(tag) = self.probe(repo).await? else {
+                    return Err(e);
+                };
+                let release = self.fetch_expanded_public(repo, &tag).await?;
+                Ok(Some((release, String::new())))
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn fetch_expanded_public(&self, repo: &str, tag: &str) -> Result<Release, String> {
+        let _guard = self.requests.gate.lock().await;
+        if self.read_limit()?.web_retry_at.is_some() {
+            return Err(DEFERRED.into());
+        }
+        let url = format!(
+            "{}/{repo}/releases/expanded_assets/{tag}",
+            self.origin(true)
+        );
+        let mut response = self
+            .web
+            .get(url)
+            .send()
+            .await
+            .map_err(|_| "无法连接发布页，请重试")?;
+        self.check_web_status(&response)?;
+        if response.status() != StatusCode::OK
+            || response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.split(';').next())
+                != Some("text/html")
+        {
+            return Err("无法读取发布页的文件列表，请重试或手动查看".into());
+        }
+        let mut bytes = Vec::new();
+        while let Some(part) = response
+            .chunk()
+            .await
+            .map_err(|_| "读取文件列表超时，请重试")?
+        {
+            if bytes.len() + part.len() > 2 * 1024 * 1024 {
+                return Err(INVALID.into());
+            }
+            bytes.extend_from_slice(&part);
+        }
+        parse(std::str::from_utf8(&bytes).map_err(|_| INVALID)?, repo, tag)
+            .ok_or_else(|| INVALID.into())
+    }
+
     pub(crate) async fn install_release(
         &self,
         repo: &str,

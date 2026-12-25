@@ -62,6 +62,7 @@ pub(crate) struct Cached {
     pub(crate) public_evidence: bool,
     pub(crate) web_enabled: Option<bool>,
     pub(crate) web_tag: Option<String>,
+    pub(crate) stale: bool,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct Check {
@@ -308,7 +309,10 @@ impl GitHubReleaseSource {
     async fn discover(&self, repo: &str, force: bool) -> Result<Check, String> {
         let cached = self.cached(repo, false)?;
         let now = self.now();
-        let fresh = !force && cached.problem.is_none() && recent(cached.checked_at, now, TTL);
+        let fresh = !force
+            && !cached.stale
+            && cached.problem.is_none()
+            && recent(cached.checked_at, now, TTL);
         let full = cached
             .item(false)
             .and_then(|v| serde_json::from_value::<Release>(v).ok());
@@ -401,6 +405,7 @@ impl GitHubReleaseSource {
         let cached = self.cached(repo, pre)?;
         let now = self.now();
         if !force
+            && !cached.stale
             && cached.problem.is_none()
             && cached.web_tag.is_none()
             && recent(cached.rest_at, now, FULL_REVIEW)

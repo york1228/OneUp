@@ -90,6 +90,7 @@ pub struct UpdatePlan {
     pub elevated: bool,
     pub checksum_digest: Option<String>,
     pub checksum_asset: Option<String>,
+    pub checksum_candidates: Vec<(String, Option<String>)>,
     pub digest: Option<String>,
 }
 pub fn matched_asset(a: &ManagedApp, r: &Release) -> Option<String> {
@@ -114,9 +115,31 @@ pub fn matched_asset(a: &ManagedApp, r: &Release) -> Option<String> {
     hits.next().is_none().then(|| first.name.clone())
 }
 pub(crate) fn manifest(a: &ManagedApp, r: &Release) -> Option<(String, Option<String>)> {
-    let name = download::discover(r, &matched_asset(a, r)?).ok()??;
-    let asset = r.assets.iter().find(|item| item.name == name)?;
-    Some((name, asset.digest.clone()))
+    use sha2::{Digest, Sha256};
+    let list = download::candidates(r, &matched_asset(a, r)?).ok()?;
+    match list.as_slice() {
+        [] => None,
+        [(name, _)] => {
+            let asset = r.assets.iter().find(|item| item.name == *name)?;
+            Some((name.clone(), asset.digest.clone()))
+        }
+        many => {
+            let mut hasher = Sha256::new();
+            for (name, _) in many {
+                let raw = r
+                    .assets
+                    .iter()
+                    .find(|item| item.name == *name)
+                    .and_then(|item| item.digest.as_deref())
+                    .unwrap_or("");
+                hasher.update(name.as_bytes());
+                hasher.update(b"\0");
+                hasher.update(raw.as_bytes());
+                hasher.update(b"\n");
+            }
+            Some((format!("multi:{:x}", hasher.finalize()), None))
+        }
+    }
 }
 pub fn plan(a: &ManagedApp, r: &Release) -> Result<UpdatePlan> {
     a.validate()?;
@@ -140,7 +163,13 @@ pub fn plan(a: &ManagedApp, r: &Release) -> Result<UpdatePlan> {
         },
         "Unsupported package type"
     );
-    let checksum_asset = download::discover(r, &asset)?;
+    let checksum_candidates = download::candidates(r, &asset)?;
+    let (checksum_asset, checksum_digest) = if checksum_candidates.len() == 1 {
+        let (name, hash) = &checksum_candidates[0];
+        (Some(name.clone()), hash.clone())
+    } else {
+        (None, None)
+    };
     let digest = download::digest(r, &asset)?;
     Ok(UpdatePlan {
         app_id: a.id.clone(),
@@ -150,12 +179,9 @@ pub fn plan(a: &ManagedApp, r: &Release) -> Result<UpdatePlan> {
         from_version: a.last_known_version.clone(),
         to_version: r.tag_name.clone(),
         elevated: a.mode == InstallMode::SystemInstaller,
-        checksum_digest: checksum_asset
-            .as_deref()
-            .map(|n| download::digest(r, n))
-            .transpose()?
-            .flatten(),
+        checksum_digest,
         checksum_asset,
+        checksum_candidates,
         digest,
     })
 }

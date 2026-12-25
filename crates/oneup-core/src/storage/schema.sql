@@ -35,3 +35,4 @@ CREATE TABLE IF NOT EXISTS rollback_records (
     prepared_json TEXT
 );
 CREATE TABLE IF NOT EXISTS github_public_evidence (repo_key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS github_stale (repo_key TEXT PRIMARY KEY);

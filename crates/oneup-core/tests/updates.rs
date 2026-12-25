@@ -625,3 +625,284 @@ fn contradictory_manifest_candidates_require_manual_review() -> Result<()> {
     assert!(plan(&f.a, &r).unwrap_err().to_string().contains("多份"));
     Ok(())
 }
+
+async fn run_named_assets(
+    f: &Fixture,
+    tag: &str,
+    asset_files: Vec<(&str, Vec<u8>)>,
+    manifest_files: Vec<(&str, Vec<u8>)>,
+    override_asset_digest: Option<(&str, String)>,
+    launcher: &dyn InstallerLauncher,
+) -> Result<ChecksumStatus> {
+    use std::collections::HashMap;
+    f.events.lock().unwrap().clear();
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    listener.set_nonblocking(true)?;
+    let mut engine = Engine::new(&f.paths, &f.store, launcher)?.loopback(listener.local_addr()?)?;
+    engine.relaunch = false;
+    engine.close_timeout = std::time::Duration::ZERO;
+
+    let mut assets = Vec::new();
+    let mut served: HashMap<String, Vec<u8>> = HashMap::new();
+    for (name, bytes) in asset_files.into_iter().chain(manifest_files) {
+        let digest = match &override_asset_digest {
+            Some((target, d)) if *target == name => Some(d.clone()),
+            _ => Some(format!("sha256:{:x}", Sha256::digest(&bytes))),
+        };
+        assets.push(Asset {
+            name: name.to_owned(),
+            digest,
+        });
+        served.insert(name.to_owned(), bytes);
+    }
+    let release = Release {
+        tag_name: tag.to_owned(),
+        assets,
+    };
+    let expected_requests = served.len();
+    let tag_owned = tag.to_owned();
+    let server = std::thread::spawn(move || {
+        for _ in 0..expected_requests {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            let mut socket = loop {
+                match listener.accept() {
+                    Ok((socket, _)) => break socket,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && std::time::Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(5))
+                    }
+                    Err(e) => panic!("accept timed out: {e}"),
+                }
+            };
+            socket.set_nonblocking(false).unwrap();
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let lines = BufReader::new(&socket)
+                .lines()
+                .map_while(Result::ok)
+                .take_while(|s| !s.is_empty())
+                .collect::<Vec<_>>();
+            let prefix = format!("GET /org/demo/releases/download/{tag_owned}/");
+            let name = lines[0]
+                .strip_prefix(&prefix)
+                .and_then(|s| s.strip_suffix(" HTTP/1.1"))
+                .unwrap_or_else(|| panic!("unexpected request: {}", lines[0]));
+            let bytes = served
+                .get(name)
+                .unwrap_or_else(|| panic!("unexpected asset request: {name}"));
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                bytes.len()
+            )
+            .unwrap();
+            socket.write_all(bytes).unwrap();
+        }
+    });
+    let result = engine.update(&f.a, &release, &|_| {}).await;
+    let _ = server.join();
+    result
+}
+
+#[tokio::test]
+async fn filee_style_multi_platform_manifests_match_target_and_ignore_others() -> Result<()> {
+    let mut f = Fixture::new(UserInstaller)?;
+    f.a.name = "Filee".into();
+    f.a.asset_pattern = Some("Filee-2.8.0-win-Setup.exe".into());
+    f.store.save(&f.a)?;
+    let setup = b"filee-installer".to_vec();
+    let hash = format!("{:x}", Sha256::digest(&setup));
+    let other_hash = "0".repeat(64);
+    let release = Release {
+        tag_name: "v2.8.0".into(),
+        assets: vec![
+            Asset {
+                name: "Filee-2.8.0-win-Setup.exe".into(),
+                digest: Some(format!("sha256:{hash}")),
+            },
+            Asset {
+                name: "Filee-2.8.0-SHA256SUMS.txt".into(),
+                digest: None,
+            },
+            Asset {
+                name: "Filee-2.8.0-linux-x64-SHA256SUMS.txt".into(),
+                digest: None,
+            },
+            Asset {
+                name: "Filee-2.8.0-osx-arm64-SHA256SUMS.txt".into(),
+                digest: None,
+            },
+        ],
+    };
+    let p = plan(&f.a, &release)?;
+    assert_eq!(p.digest.as_deref(), Some(hash.as_str()));
+    assert_eq!(p.checksum_candidates.len(), 3);
+    let launcher = MockInstaller {
+        flavor: InstallerFlavor::Standard,
+        mode: UserInstaller,
+        code: 0,
+        metadata: f.a.install_path.join("package.json"),
+    };
+    let status = run_named_assets(
+        &f,
+        "v2.0.0",
+        vec![("Filee-2.8.0-win-Setup.exe", setup)],
+        vec![
+            (
+                "Filee-2.8.0-SHA256SUMS.txt",
+                format!("{hash}  Filee-2.8.0-win-Setup.exe\n").into_bytes(),
+            ),
+            (
+                "Filee-2.8.0-linux-x64-SHA256SUMS.txt",
+                format!("{other_hash}  Filee-2.8.0-linux-x64.tar.gz\n").into_bytes(),
+            ),
+            (
+                "Filee-2.8.0-osx-arm64-SHA256SUMS.txt",
+                format!("{other_hash}  Filee-2.8.0-osx-arm64.dmg\n").into_bytes(),
+            ),
+        ],
+        None,
+        &launcher,
+    )
+    .await?;
+    assert_eq!(status, ChecksumStatus::Verified(hash));
+    assert_eq!(f.store.history()?[0].outcome, Outcome::Succeeded);
+    Ok(())
+}
+
+#[tokio::test]
+async fn filee_style_manifest_disagreeing_with_github_digest_stops_install() -> Result<()> {
+    let mut f = Fixture::new(Portable)?;
+    f.a.name = "Filee".into();
+    f.a.asset_pattern = Some("Filee-2.8.0-win.zip".into());
+    f.store.save(&f.a)?;
+    let archive = zip(&[
+        ("demo.exe", b"replaced"),
+        ("package.json", br#"{"version":"2.8.0"}"#),
+    ]);
+    let bad_hash = "f".repeat(64);
+    let other_hash = "0".repeat(64);
+    let err = run_named_assets(
+        &f,
+        "v2.8.0",
+        vec![("Filee-2.8.0-win.zip", archive)],
+        vec![
+            (
+                "Filee-2.8.0-linux-x64-SHA256SUMS.txt",
+                format!("{other_hash}  Filee-2.8.0-linux-x64.tar.gz\n").into_bytes(),
+            ),
+            (
+                "Filee-2.8.0-SHA256SUMS.txt",
+                format!("{bad_hash}  Filee-2.8.0-win.zip\n").into_bytes(),
+            ),
+        ],
+        None,
+        &Never,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(
+            err.downcast_ref(),
+            Some(UpdateError::ChecksumMismatch { .. })
+        ),
+        "{err:#}"
+    );
+    assert_eq!(fs::read(&f.a.executable)?, b"original");
+    Ok(())
+}
+
+#[tokio::test]
+async fn orca_style_unrelated_manifests_fall_back_to_github_digest() -> Result<()> {
+    let mut f = Fixture::new(Portable)?;
+    f.a.name = "Orca".into();
+    f.a.asset_pattern = Some("orca-windows-portable.zip".into());
+    f.store.save(&f.a)?;
+    let archive = zip(&[
+        ("demo.exe", b"orca-new"),
+        ("package.json", br#"{"version":"1.4.322"}"#),
+    ]);
+    let hash = format!("{:x}", Sha256::digest(&archive));
+    let other_hash = "1".repeat(64);
+    let release = Release {
+        tag_name: "v1.4.322".into(),
+        assets: vec![
+            Asset {
+                name: "orca-windows-portable.zip".into(),
+                digest: Some(format!("sha256:{hash}")),
+            },
+            Asset {
+                name: "orca-server-sha256sums.txt".into(),
+                digest: None,
+            },
+            Asset {
+                name: "orca-runtime-1.4.322.tar.gz".into(),
+                digest: None,
+            },
+            Asset {
+                name: "orca-runtime-1.4.322.sha256".into(),
+                digest: None,
+            },
+        ],
+    };
+    let p = plan(&f.a, &release)?;
+    assert_eq!(p.digest.as_deref(), Some(hash.as_str()));
+    assert_eq!(
+        p.checksum_candidates.len(),
+        2,
+        "unrelated server sums and runtime sidecar stay safe without blocking plan"
+    );
+    let status = run_named_assets(
+        &f,
+        "v1.4.322",
+        vec![("orca-windows-portable.zip", archive)],
+        vec![
+            (
+                "orca-server-sha256sums.txt",
+                format!("{other_hash}  orca-server-linux-x64.tar.gz\n").into_bytes(),
+            ),
+            (
+                "orca-runtime-1.4.322.sha256",
+                format!("{other_hash}\n").into_bytes(),
+            ),
+        ],
+        None,
+        &Never,
+    )
+    .await?;
+    assert_eq!(status, ChecksumStatus::Verified(hash));
+    assert_eq!(fs::read(&f.a.executable)?, b"orca-new");
+    Ok(())
+}
+
+#[tokio::test]
+async fn orca_style_single_unrelated_manifest_falls_back_to_github_digest() -> Result<()> {
+    let mut f = Fixture::new(Portable)?;
+    f.a.name = "Orca".into();
+    f.a.asset_pattern = Some("orca-windows-portable.zip".into());
+    f.store.save(&f.a)?;
+    let archive = zip(&[
+        ("demo.exe", b"orca-single"),
+        ("package.json", br#"{"version":"1.4.322"}"#),
+    ]);
+    let hash = format!("{:x}", Sha256::digest(&archive));
+    let other_hash = "2".repeat(64);
+    let status = run_named_assets(
+        &f,
+        "v1.4.322",
+        vec![("orca-windows-portable.zip", archive)],
+        vec![(
+            "orca-server-sha256sums.txt",
+            format!("{other_hash}  orca-server-linux-x64.tar.gz\n").into_bytes(),
+        )],
+        None,
+        &Never,
+    )
+    .await?;
+    assert_eq!(status, ChecksumStatus::Verified(hash));
+    assert_eq!(fs::read(&f.a.executable)?, b"orca-single");
+    Ok(())
+}

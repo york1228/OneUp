@@ -99,8 +99,23 @@ export type CacheStatus = {
   size_bytes: number;
   file_count: number;
 };
+export type AuthKind = "OAuth" | "Pat";
+export type DeviceCode = {
+  device_code: string;
+  user_code: string;
+  verification_uri: string;
+  expires_in: number;
+  interval: number;
+};
+export type PollResult =
+  | { status: "Pending" }
+  | { status: "SlowDown"; interval: number }
+  | { status: "Denied" }
+  | { status: "Expired" }
+  | { status: "Authorized"; login: string | null; quota: Quota };
 export type Settings = {
   last_seen_app_version?: string | null;
+  onboarding_seen?: boolean;
   installer_mode: "Silent" | "Interactive";
   download_cache_dir: string | null;
   auto_clean_downloads: boolean;
@@ -114,6 +129,9 @@ export type Bootstrap = {
   settings: Settings;
   ignored: string[];
   token_saved: boolean;
+  auth_kind?: AuthKind | null;
+  github_login?: string | null;
+  oauth_available?: boolean;
 };
 type Response<T> = { items: T[]; quota: Quota };
 type Target = {
@@ -227,6 +245,10 @@ export const api = {
   settings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   token: (token: string) => invoke<void>("save_github_token", { token }),
   clear: () => invoke<void>("clear_github_token"),
+  oauthAvailable: () => invoke<boolean>("github_oauth_available"),
+  startDeviceFlow: () => invoke<DeviceCode>("start_github_device_flow"),
+  pollDeviceFlow: (deviceCode: string, interval: number) =>
+    invoke<PollResult>("poll_github_device_flow", { deviceCode, interval }),
   test: () => invoke<Quota>("test_github_connection"),
   cache: () => invoke<CacheStatus>("get_download_cache_status"),
   saveCache: (dir: string | null, autoClean: boolean) =>

@@ -11,6 +11,7 @@ import { isTauri } from "@tauri-apps/api/core";
 import {
   ArrowRight,
   ArrowUp,
+  Check,
   ChevronRight,
   CircleAlert,
   CircleCheck,
@@ -39,6 +40,7 @@ import {
 } from "./api";
 import { modes, sections, filters, stages, statuses } from "./zh";
 import {
+  abnormal,
   selection,
   held,
   totals,
@@ -54,12 +56,18 @@ import { ReleaseBody, Details, Editor, Overlay } from "./overlays";
 import { SettingsPage } from "./settings";
 import { InstallModePicker } from "./InstallModePicker";
 import { WelcomeArt } from "./welcome";
-import { highlights, shouldShowNotes } from "./releaseNotes";
+import {
+  highlights,
+  shouldShowNotes,
+  shouldShowOnboarding,
+} from "./releaseNotes";
+import { OnboardingModal, PREFILLED_TOKEN_URL } from "./onboarding";
 import type { SelfUpdate } from "./api";
 import { enqueue, countdown, type Toast } from "./toast";
 import {
   canUseFiles,
   canCheck,
+  isMissingChecksum,
   packageLabel,
   needsPackage,
   waitText,
@@ -154,21 +162,36 @@ function Status({
       : event?.stage === "Completed"
         ? "saved"
         : "";
-  if (!event)
+  if (!event) {
+    const isLatest = !held(row) && !abnormal(row, event) && state === "Current";
+    const isSoftWarning =
+      !held(row) &&
+      (isMissingChecksum(row.report.error) ||
+        (state === "UpdateAvailable" &&
+          !row.report.matched_asset &&
+          !!row.report.error) ||
+        (!row.binding.verified &&
+          /SHA-256|校验/.test(row.report.error ?? "")));
     return (
       <span
         className={
           "status " +
           (ready(row)
             ? "g1"
-            : matches(row, event, 3)
+            : isLatest || matches(row, event, 3)
               ? "g2"
-              : matches(row, event, 4)
-                ? "g3"
-                : "")
+              : isSoftWarning
+                ? "g4"
+                : matches(row, event, 4)
+                  ? "g3"
+                  : "")
         }
       >
-        <i />
+        {isLatest ? (
+          <Check size={12} strokeWidth={2.5} aria-hidden="true" />
+        ) : (
+          <i />
+        )}
         {held(row)
           ? row.check_state === "Deferred"
             ? "未检查"
@@ -178,10 +201,11 @@ function Status({
           : row.version_only || state === "UpdateAvailable"
             ? packageLabel(row, paused, reviewing)
             : row.check_state === "Cached" && state === "Current"
-              ? "上次已是最新"
+              ? "最新版"
               : statuses[state]}
       </span>
     );
+  }
   const pct =
     event.stage === "Downloading" && event.total_bytes
       ? Math.round(((event.downloaded_bytes ?? 0) * 100) / event.total_bytes)
@@ -247,6 +271,7 @@ export function App() {
   const serial = useRef(0);
   const [selected, choose] = useState<string[]>([]);
   const [notes, showNotes] = useState(false);
+  const [onboarding, showOnboarding] = useState(false);
   const [upgrade, offer] = useState<SelfUpdate>();
   const [images, storeImages] = useState<Record<string, string | null>>({});
   const imageKey = (b: Row["binding"]) =>
@@ -352,8 +377,17 @@ export function App() {
     void run("加载", async () => {
       const boot = await api.boot();
       const seen = boot.settings.last_seen_app_version;
-      if (shouldShowNotes(seen, version, boot.apps.length)) showNotes(true);
-      else if (!seen) {
+      if (
+        shouldShowOnboarding(
+          boot.settings.onboarding_seen,
+          seen,
+          boot.apps.length,
+        )
+      ) {
+        showOnboarding(true);
+      } else if (shouldShowNotes(seen, version, boot.apps.length)) {
+        showNotes(true);
+      } else if (!seen) {
         boot.settings.last_seen_app_version = version;
         await api.settings(boot.settings);
       }
@@ -459,6 +493,36 @@ export function App() {
         return "当前已是最新版本 v" + info.current_version;
       offer(info);
     });
+  const closeOnboarding = () => {
+    showOnboarding(false);
+    if (
+      data.settings.onboarding_seen &&
+      data.settings.last_seen_app_version === version
+    ) {
+      return;
+    }
+    void run("保存", async () => {
+      const settings = {
+        ...data.settings,
+        onboarding_seen: true,
+        last_seen_app_version: data.settings.last_seen_app_version ?? version,
+      };
+      await api.settings(settings);
+      set((old) => ({ ...old, settings }));
+    });
+  };
+  const jumpToToken = () => {
+    void run("打开 GitHub", () => api.external(PREFILLED_TOKEN_URL));
+    go(1);
+    setTimeout(() => {
+      const section = document.getElementById("github-token");
+      section?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const input = section?.querySelector(
+        'input[type="password"]',
+      ) as HTMLInputElement | null;
+      input?.focus();
+    }, 60);
+  };
   const closeNotes = () => {
     if (data.settings.last_seen_app_version === version) {
       showNotes(false);
@@ -756,28 +820,28 @@ export function App() {
                 </>
               ) : (
                 <>
-                  <button disabled={disabled} onClick={scan}>
-                    <ScanLine />
-                    扫描本机
+                  <button
+                    disabled={disabled}
+                    aria-busy={busy === "扫描本机" || undefined}
+                    onClick={scan}
+                  >
+                    {busy === "扫描本机" ? (
+                      <LoaderCircle className="animate-spin" />
+                    ) : (
+                      <ScanLine />
+                    )}
+                    {busy === "扫描本机" ? "扫描中…" : "扫描本机"}
                   </button>
                   <button
                     disabled={disabled || checkBlocked}
+                    aria-busy={busy === "检查更新" || undefined}
                     title="五分钟内重复检查会使用缓存"
                     onClick={() => check()}
                   >
                     <RefreshCw
                       className={busy === "检查更新" ? "animate-spin" : ""}
                     />
-                    检查更新
-                  </button>
-                  <button
-                    className="small"
-                    aria-label="强制刷新全部软件"
-                    title="强制刷新全部软件，跳过五分钟缓存，逐个核对 GitHub 发布信息"
-                    disabled={disabled || paused || !apps.length}
-                    onClick={() => check(undefined, true)}
-                  >
-                    强制刷新
+                    {busy === "检查更新" ? "检查中…" : "检查更新"}
                   </button>
                 </>
               )}
@@ -841,7 +905,7 @@ export function App() {
                         : "GitHub 暂时限制了部分请求。可以正常更新的软件会显示「更新」。"}
                       预计{" "}
                       {new Date(quota.retry_at * 1000).toLocaleString("zh-CN")}{" "}
-                      后可手动重试，强制刷新也会等待。
+                      后可手动重试。
                     </p>
                   )}
                   {problems.map((r) => (
@@ -988,10 +1052,15 @@ export function App() {
                   <button
                     className="primary"
                     disabled={disabled}
+                    aria-busy={busy === "扫描本机" || undefined}
                     onClick={scan}
                   >
-                    <ScanLine />
-                    扫描本机
+                    {busy === "扫描本机" ? (
+                      <LoaderCircle className="animate-spin" />
+                    ) : (
+                      <ScanLine />
+                    )}
+                    {busy === "扫描本机" ? "扫描中…" : "扫描本机"}
                   </button>
                   <button disabled={disabled} onClick={() => modal({})}>
                     <Plus />
@@ -1034,6 +1103,11 @@ export function App() {
                 {rows.map((r) => {
                   const { binding: b, report: t } = r;
                   const event = lastEvent(r, events[b.id]);
+                  const suppressRowError =
+                    !event &&
+                    (held(r) ||
+                      isMissingChecksum(t.error) ||
+                      (!b.verified && /SHA-256|校验/.test(t.error ?? "")));
                   const detail =
                     (event?.reason &&
                     !/GitHub 已暂停检查|等待 GitHub 恢复后检查/.test(
@@ -1042,7 +1116,7 @@ export function App() {
                       ? event.reason
                       : null) ||
                     event?.warning ||
-                    (held(r) ? null : t.error);
+                    (suppressRowError ? null : t.error);
                   const stale = event?.stage === "PlanChanged";
                   return (
                     <article
@@ -1274,6 +1348,7 @@ export function App() {
             checkSelf={checkSelf}
             setInstallerMode={setInstallerMode}
             showNotes={() => showNotes(true)}
+            showOnboarding={() => showOnboarding(true)}
             {...{ data, run, rate, quota, refresh, disabled }}
             onImport={() => {
               inbox([]);
@@ -1315,9 +1390,7 @@ export function App() {
           }
           reviewing={reviewing.includes(drawer)}
           wait={wait}
-          onForce={() =>
-            needsPackage(current) ? review([current]) : check(drawer, true)
-          }
+          onForce={() => review([current])}
           onUpdate={() => update([current])}
           onRollback={async () => {
             progress((old) =>
@@ -1346,6 +1419,16 @@ export function App() {
           onClose={() => modal(undefined)}
           onSave={(b) => run("保存", () => bind(b, edit.id))}
           {...{ disabled, run }}
+        />
+      )}
+      {onboarding && (
+        <OnboardingModal
+          onClose={closeOnboarding}
+          onJumpToken={jumpToToken}
+          onAuthorized={async (_login, q) => {
+            rate(q);
+            await refresh();
+          }}
         />
       )}
       {notes && (

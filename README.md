@@ -83,6 +83,19 @@ pnpm --dir ui build
 
 The script runs `pnpm --dir ui tauri build --bundles nsis` with compiler flags that remap local source paths. The Windows installer appears under `target\release\bundle\nsis\`. The first build may download NSIS tools.
 
+### 可选：创建自己的 GitHub OAuth App（Device Flow）
+
+普通用户不需要自己创建，直接点软件里的「一键登录 GitHub」或「去创建 GitHub Token」即可。以下仅给自编译源码或想使用独立 OAuth App 的用户参考：
+
+1. 打开 `https://github.com/settings/applications/new`（或路径：右上角头像 → Settings → 左侧最底部 Developer settings → OAuth Apps → New OAuth App）。
+2. 照抄填写以下内容：
+   - Application name：`OneUp`
+   - Homepage URL：`https://github.com/york1228/OneUp`
+   - Application description：`Windows GitHub 软件一键更新工具`（选填）
+   - Authorization callback URL：`http://localhost`（必填占位项，桌面端设备登录实际用不到）
+3. **务必勾选 `Enable Device Flow`**；**不需要**点击生成 Client Secret（桌面端设备登录只用公开的 `Client ID`）。
+4. 创建后会获得公开的 `Client ID`（通常以 `Ov23li...` 开头）。运行或编译前设置环境变量 `ONEUP_GITHUB_CLIENT_ID`，或填入 `crates/oneup-core/src/oauth.rs` 的 `GITHUB_OAUTH_CLIENT_ID` 常量即可启用。
+
 ## Roadmap
 
 - **Phase 1** includes discovery, release checks, update history, recovery, the CLI and a Tauri desktop app. See the [architecture](docs/architecture.md) and [product requirements](docs/prd/mvp-prd.md) in Chinese.

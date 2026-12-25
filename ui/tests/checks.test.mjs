@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { api } from "../src/api.ts";
-import { waitText } from "../src/checks.ts";
+import { isMissingChecksum, packageLabel, waitText } from "../src/checks.ts";
 import {
   abnormal,
   ready,
@@ -85,4 +85,43 @@ test("manual force refresh preserves the requested scope", async (t) => {
   assert.doesNotMatch(read("main.tsx"), /整点自动恢复|className="quota"/);
   assert.match(read("settings.tsx"), /最近一次 API 请求后剩余/);
   assert.match(read("overlays.tsx"), /上次成功检查/);
+});
+
+test("missing checksums soften copy while real mismatches stay errors and Current shows 最新版", () => {
+  const base = {
+    binding: { verified: true },
+    version_only: false,
+    check_state: "Checked",
+    report: {
+      status: "UpdateAvailable",
+      latest: "v2.0.0",
+      matched_asset: "app.exe",
+      error: null,
+    },
+  };
+  const missing = {
+    ...base,
+    report: {
+      ...base.report,
+      error: "作者未提供 SHA-256 校验信息，请前往发布页手动更新",
+    },
+  };
+  const mismatch = {
+    ...base,
+    report: {
+      ...base.report,
+      error: "安装包摘要格式异常，请手动核对发布页",
+    },
+  };
+  const current = {
+    ...base,
+    version_only: true,
+    report: { ...base.report, status: "Current", latest: "v1.0.0" },
+  };
+  assert.equal(isMissingChecksum(missing.report.error), true);
+  assert.equal(isMissingChecksum(mismatch.report.error), false);
+  assert.equal(packageLabel(missing, false, false), "需手动更新");
+  assert.equal(packageLabel(mismatch, false, false), "校验信息异常");
+  assert.equal(packageLabel(current, false, false), "最新版");
+  assert.equal(reason(missing.report.error), missing.report.error);
 });

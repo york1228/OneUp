@@ -24,7 +24,12 @@ import {
   type Progress,
 } from "./api";
 import { reason, ready, held } from "./state";
-import { packageLabel, needsPackage, waitText } from "./checks";
+import {
+  isMissingChecksum,
+  packageLabel,
+  needsPackage,
+  waitText,
+} from "./checks";
 import { evidence, modes, stages, statuses } from "./zh";
 import { RollbackButton, RollbackDialog } from "./rollback";
 
@@ -372,22 +377,23 @@ export function Details({
               立即更新
             </button>
           )}
-          <button disabled={disabled || checkBlocked} onClick={onCheck}>
-            <RefreshCw />
-            检查更新
-          </button>
           <button
-            disabled={disabled || (needsPackage(row) ? paused : checkBlocked)}
-            onClick={onForce}
+            disabled={disabled || checkBlocked}
+            aria-busy={checking || undefined}
+            onClick={onCheck}
           >
-            {needsPackage(row)
-              ? reviewing
+            <RefreshCw className={checking ? "animate-spin" : ""} />
+            {checking ? "检查中…" : "检查更新"}
+          </button>
+          {needsPackage(row) && (
+            <button disabled={disabled || paused} onClick={onForce}>
+              {reviewing
                 ? "正在核对安装包"
                 : r.error
                   ? "重试核对"
-                  : "核对安装包"
-              : "强制刷新"}
-          </button>
+                  : "核对安装包"}
+            </button>
+          )}
           <button className="link" onClick={() => open(repo + "/releases")}>
             查看发布页
             <ExternalLink />
@@ -436,7 +442,11 @@ export function Details({
             {stages[event.stage]} {event.reason && reason(event.reason)}
           </p>
         )}
-        {r.error && <p className="danger">{reason(r.error)}</p>}
+        {r.error && (
+          <p className={isMissingChecksum(r.error) ? "amber" : "danger"}>
+            {reason(r.error)}
+          </p>
+        )}
         <dl className="panel info">
           <dt>本地版本</dt>
           <dd>

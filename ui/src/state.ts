@@ -61,7 +61,7 @@ export function size(bytes: number) {
 export function reason(text: string) {
   if (/ChecksumMismatch/i.test(text))
     return "安装包与 SHA-256 摘要不一致，已停止安装，请手动核对发布页";
-  if (text.includes("手动核对发布页")) return text;
+  if (text.includes("手动核对发布页") || text.includes("手动更新")) return text;
   if (/ChecksumMismatch|Checksum file|SHA-256/i.test(text))
     return "安装包校验失败，请重新下载或核对发布说明";
   if (/ProcessInUse/.test(text)) return "软件仍在运行，请关闭后重试";

@@ -58,6 +58,9 @@ pub struct Bootstrap {
     pub settings: Settings,
     pub ignored: Vec<String>,
     pub token_saved: bool,
+    pub auth_kind: Option<crate::storage::AuthKind>,
+    pub github_login: Option<String>,
+    pub oauth_available: bool,
 }
 #[derive(Serialize)]
 pub struct Response<T> {
@@ -119,17 +122,18 @@ fn apply_full(binding: &ManagedApp, report: &mut Report, release: Release) -> Op
     {
         let mut current = binding.clone();
         current.last_known_version = report.local.as_ref().map(|v| v.normalized.clone());
-        if !updater::plan(&current, &release)
-            .is_ok_and(|p| p.digest.is_some() || p.checksum_asset.is_some())
-        {
-            report.error = Some(
-                if asset.is_none() {
-                    "没有唯一匹配的安装包，请查看发布页或调整匹配规则"
+        match updater::plan(&current, &release) {
+            Ok(p) if p.digest.is_some() || !p.checksum_candidates.is_empty() => {}
+            Ok(_) => {
+                report.error = Some("作者未提供 SHA-256 校验信息，请前往发布页手动更新".into());
+            }
+            Err(e) => {
+                report.error = Some(if asset.is_none() {
+                    "没有唯一匹配的安装包，请查看发布页或调整匹配规则".into()
                 } else {
-                    "SHA-256 校验信息缺失或无效，请手动核对发布页"
-                }
-                .into(),
-            );
+                    format!("{e:#}")
+                });
+            }
         }
     }
     report.apply(binding.repository.clone(), release, asset);
@@ -321,12 +325,31 @@ impl Desktop {
         Ok(rows)
     }
     pub async fn bootstrap(&self) -> Result<Bootstrap> {
+        let token_saved = self.secrets.github_token()?.is_some();
+        let auth = if token_saved {
+            self.store.auth_info()?
+        } else {
+            None
+        };
+        let auth_kind = if token_saved {
+            Some(
+                auth.as_ref()
+                    .map(|a| a.kind)
+                    .unwrap_or(crate::storage::AuthKind::Pat),
+            )
+        } else {
+            None
+        };
+        let github_login = auth.and_then(|a| a.login);
         Ok(Bootstrap {
             quota: self.github()?.quota(),
             apps: self.list().await?,
             settings: self.store.settings()?,
             ignored: self.store.ignored()?,
-            token_saved: self.secrets.github_token()?.is_some(),
+            token_saved,
+            auth_kind,
+            github_login,
+            oauth_available: crate::oauth::client_id().is_some(),
         })
     }
     pub async fn detail(&self, id: &str) -> Result<Details> {
@@ -392,11 +415,41 @@ impl Desktop {
                 let key = client.key(&app.repository, app.include_prerelease);
                 let result = match checks.entry(key) {
                     std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
-                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
-                        client
-                            .bound_version(&app.repository, app.include_prerelease, force)
-                            .await,
-                    ),
+                    std::collections::hash_map::Entry::Vacant(entry) => {
+                        let cached = client.cached(&app.repository, app.include_prerelease).ok();
+                        let incomplete = cached.as_ref().is_some_and(|c| {
+                            c.stale
+                                || c.problem.is_some()
+                                || c.checked_at.is_none()
+                                || c.item(app.include_prerelease)
+                                    .and_then(|v| serde_json::from_value::<Release>(v).ok())
+                                    .is_some_and(|release| {
+                                        let is_newer = app
+                                            .last_known_version
+                                            .as_deref()
+                                            .and_then(version::normalize)
+                                            .zip(version::normalize(&release.tag_name))
+                                            .is_some_and(|(old, new)| new > old);
+                                        updater::matched_asset(&app, &release).is_none()
+                                            || (is_newer
+                                                && app.skipped_tag.as_ref()
+                                                    != Some(&release.tag_name)
+                                                && !updater::plan(&app, &release).is_ok_and(|p| {
+                                                    p.digest.is_some()
+                                                        || !p.checksum_candidates.is_empty()
+                                                }))
+                                    })
+                        });
+                        entry.insert(
+                            client
+                                .bound_version(
+                                    &app.repository,
+                                    app.include_prerelease,
+                                    force || incomplete,
+                                )
+                                .await,
+                        )
+                    }
                 };
                 self.row(app, client, Some(result.clone())).await?
             };

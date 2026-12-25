@@ -127,12 +127,11 @@ command!(clear_rollback_backups(d)->(){
 });
 command!(get_settings(d)->Settings{d.store.settings()});
 command!(save_settings(d,settings:Settings)->(){d.store.set_settings(&settings)});
-command!(save_github_token(d,token:String)->(){
-    let token=token.trim();
-    ensure!(!token.is_empty() && token.bytes().all(|b|b.is_ascii_graphic()),"令牌格式无效");
-    d.secrets.set_github_token(token)
-});
-command!(clear_github_token(d)->(){d.secrets.delete_github_token()});
+command!(save_github_token(d,token:String)->(){d.save_pat_token(&token)});
+command!(clear_github_token(d)->(){d.clear_github_auth()});
+command!(github_oauth_available(_d)->bool{Ok(oneup_core::oauth::client_id().is_some())});
+command!(start_github_device_flow(d)->oneup_core::oauth::DeviceCode{d.start_github_device_flow().await});
+command!(poll_github_device_flow(d,device_code:String,interval:u64)->oneup_core::oauth::PollResult{d.poll_github_device_flow(&device_code,interval).await});
 command!(test_github_connection(d)->Quota{d.github()?.test_connection().await.map_err(anyhow::Error::msg)});
 command!(github_quota(d)->Quota{Ok(d.github()?.quota())});
 command!(get_download_cache_status(d)->CacheStatus{cache::status(&d.paths,&d.store)});
@@ -279,6 +278,9 @@ fn main() {
             save_settings,
             save_github_token,
             clear_github_token,
+            github_oauth_available,
+            start_github_device_flow,
+            poll_github_device_flow,
             test_github_connection,
             github_quota,
             export_config_file,

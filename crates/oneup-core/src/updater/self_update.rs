@@ -20,9 +20,7 @@ pub struct SelfUpdate {
     digest: Option<String>,
 }
 
-fn describe(raw: serde_json::Value) -> Result<SelfUpdate> {
-    let notes = raw["body"].as_str().unwrap_or_default().to_owned();
-    let release: Release = serde_json::from_value(raw)?;
+fn describe_release(release: Release, notes: String) -> Result<SelfUpdate> {
     let tag = release.tag_name.clone();
     let latest = Version::parse(tag.strip_prefix('v').unwrap_or(&tag))?;
     let name = format!("OneUp_{latest}_x64-setup.exe");
@@ -46,15 +44,29 @@ fn describe(raw: serde_json::Value) -> Result<SelfUpdate> {
     })
 }
 
+#[cfg(test)]
+fn describe(raw: serde_json::Value) -> Result<SelfUpdate> {
+    let notes = raw["body"].as_str().unwrap_or_default().to_owned();
+    let release: Release = serde_json::from_value(raw)?;
+    describe_release(release, notes)
+}
+
 impl Desktop {
     pub async fn check_self_update(&self) -> Result<SelfUpdate> {
-        let raw = self
-            .github()?
-            .read_release(REPO, false, false)
+        let client = self.github()?;
+        self.check_self_update_with(&client).await
+    }
+
+    pub(crate) async fn check_self_update_with(
+        &self,
+        client: &crate::source::GitHubReleaseSource,
+    ) -> Result<SelfUpdate> {
+        let (release, notes) = client
+            .latest_self_release(REPO)
             .await
             .map_err(anyhow::Error::msg)?
             .context("暂时没有可用的正式版")?;
-        describe(raw)
+        describe_release(release, notes)
     }
 
     // Re-read the trusted release. The WebView can only identify the version it showed.
@@ -86,6 +98,7 @@ impl Desktop {
             elevated: false,
             checksum_digest: None,
             checksum_asset: Some(SUMS.into()),
+            checksum_candidates: vec![(SUMS.into(), None)],
             digest: info.digest,
         };
         let engine = Engine::new(&self.paths, &self.store, &NativeLauncher)?;

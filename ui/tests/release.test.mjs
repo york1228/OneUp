@@ -4,7 +4,11 @@ import { readFileSync } from "node:fs";
 import { api } from "../src/api.ts";
 import { selection, ready } from "../src/state.ts";
 import { enqueue } from "../src/toast.ts";
-import { shouldShowNotes, highlights } from "../src/releaseNotes.ts";
+import {
+  shouldShowNotes,
+  shouldShowOnboarding,
+  highlights,
+} from "../src/releaseNotes.ts";
 const read = (file) => readFileSync(new URL(file, import.meta.url), "utf8");
 const app = read("../src/main.tsx");
 test("drawer checks only the opened id through a dedicated IPC command", async (t) => {
@@ -85,4 +89,13 @@ test("release highlights match the GitHub notes and skip empty onboarding or ack
   );
   assert.match(app, /last_seen_app_version: version/);
   assert.match(app, /我知道了/);
+});
+
+test("onboarding auto-shows only on fresh installs without stacking on upgrades", () => {
+  assert.equal(shouldShowOnboarding(false, null, 0), true);
+  assert.equal(shouldShowOnboarding(undefined, undefined, 0), true);
+  assert.equal(shouldShowOnboarding(true, null, 0), false);
+  assert.equal(shouldShowOnboarding(false, "0.2.1", 0), false);
+  assert.equal(shouldShowOnboarding(false, null, 3), false);
+  assert.equal(shouldShowOnboarding(false, "0.2.1", 3), false);
 });

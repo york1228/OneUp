@@ -4,9 +4,11 @@ use crate::source::{Cached, Quota};
 impl StateStore {
     pub(crate) fn github_cache(&self, key: &str) -> Result<Cached> {
         Ok(self.db().query_row(
-            "SELECT e.etag,e.cached_release_json,e.updated_at,c.checked_at,c.problem,w.enabled,w.tag,p.repo_key IS NOT NULL
+            "SELECT e.etag,e.cached_release_json,e.updated_at,c.checked_at,c.problem,w.enabled,w.tag,
+                    p.repo_key IS NOT NULL, s.repo_key IS NOT NULL
              FROM (SELECT ? AS repo_key) k LEFT JOIN etag_cache e USING(repo_key)
-             LEFT JOIN github_checks c USING(repo_key) LEFT JOIN github_public_web w USING(repo_key) LEFT JOIN github_public_evidence p USING(repo_key)",
+             LEFT JOIN github_checks c USING(repo_key) LEFT JOIN github_public_web w USING(repo_key)
+             LEFT JOIN github_public_evidence p USING(repo_key) LEFT JOIN github_stale s USING(repo_key)",
             [key],
             |r| {
                 let rest_at = r.get(2)?;
@@ -18,7 +20,8 @@ impl StateStore {
                     problem: r.get(4)?,
                     web_enabled: r.get(5)?,
                     web_tag: r.get(6)?,
-                    public_evidence:r.get(7)?,
+                    public_evidence: r.get(7)?,
+                    stale: r.get(8)?,
                 })
             },
         )?)
@@ -40,10 +43,20 @@ impl StateStore {
         let mut db = self.db();
         let tx = db.transaction()?;
         for key in keys {
+            let previous: Option<bool> = tx
+                .query_row(
+                    "SELECT enabled FROM github_public_web WHERE repo_key=?",
+                    [key],
+                    |r| r.get(0),
+                )
+                .optional()?;
             tx.execute(
                 "INSERT INTO github_public_web VALUES(?,?,NULL) ON CONFLICT(repo_key) DO UPDATE SET enabled=excluded.enabled",
-                params![key,enabled],
+                params![key, enabled],
             )?;
+            if previous != Some(enabled) {
+                tx.execute("INSERT OR IGNORE INTO github_stale VALUES(?)", [key])?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -58,6 +71,7 @@ impl StateStore {
             "REPLACE INTO github_checks VALUES(?,?,NULL)",
             params![key, now],
         )?;
+        tx.execute("DELETE FROM github_stale WHERE repo_key=?", [key])?;
         tx.commit()?;
         Ok(())
     }
@@ -87,6 +101,9 @@ impl StateStore {
              problem=excluded.problem",
             params![key, problem.is_none().then_some(now), problem],
         )?;
+        if problem.is_none() {
+            tx.execute("DELETE FROM github_stale WHERE repo_key=?", [key])?;
+        }
         tx.commit()?;
         Ok(())
     }

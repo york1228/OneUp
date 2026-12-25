@@ -140,7 +140,7 @@ impl ManagedApp {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ProxyMode {
     #[default]
     System,
@@ -158,11 +158,24 @@ fn enabled() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AuthKind {
+    OAuth,
+    Pat,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AuthInfo {
+    pub kind: AuthKind,
+    pub login: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_seen_app_version: Option<String>,
+    #[serde(default)]
+    pub onboarding_seen: bool,
     pub scan_roots: Vec<PathBuf>,
     pub exclude_patterns: Vec<String>,
     pub proxy: ProxyMode,
@@ -174,6 +187,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             last_seen_app_version: None,
+            onboarding_seen: false,
             scan_roots: vec![],
             exclude_patterns: vec![],
             proxy: ProxyMode::System,
@@ -423,13 +437,61 @@ impl StateStore {
     }
     pub fn set_settings(&self, s: &Settings) -> Result<()> {
         s.validate()?;
-        self.db()
-            .execute("REPLACE INTO app_settings VALUES(1,?)", [json(s)?])?;
+        let mut c = self.db();
+        let tx = c.transaction()?;
+        let old_proxy = tx
+            .query_row("SELECT value FROM app_settings WHERE id=1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .and_then(|raw| serde_json::from_str::<Settings>(&raw).ok())
+            .map(|old| old.proxy)
+            .unwrap_or_default();
+        tx.execute("REPLACE INTO app_settings VALUES(1,?)", [json(s)?])?;
+        if old_proxy != s.proxy {
+            tx.execute(
+                "INSERT OR IGNORE INTO github_stale(repo_key)
+                 SELECT repo_key FROM github_checks UNION SELECT repo_key FROM etag_cache",
+                [],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn auth_info(&self) -> Result<Option<AuthInfo>> {
+        Ok(self
+            .db()
+            .query_row("SELECT value FROM app_settings WHERE id=3", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .optional()?
+            .and_then(|raw| serde_json::from_str::<AuthInfo>(&raw).ok()))
+    }
+    pub fn set_auth_info(&self, info: Option<&AuthInfo>) -> Result<()> {
+        match info {
+            Some(info) => {
+                self.db()
+                    .execute("REPLACE INTO app_settings VALUES(3,?)", [json(info)?])?;
+            }
+            None => {
+                self.db()
+                    .execute("DELETE FROM app_settings WHERE id=3", [])?;
+            }
+        }
+        Ok(())
+    }
+    pub fn invalidate_all_checks(&self) -> Result<()> {
+        self.db().execute(
+            "INSERT OR IGNORE INTO github_stale(repo_key)
+             SELECT repo_key FROM github_checks UNION SELECT repo_key FROM etag_cache",
+            [],
+        )?;
         Ok(())
     }
     pub fn export(&self) -> Result<String> {
         let mut settings = self.settings()?;
         settings.last_seen_app_version = None;
+        settings.onboarding_seen = false;
         Ok(serde_json::to_string_pretty(&AppManifest {
             schema_version: 1,
             apps: self.apps()?,
@@ -440,7 +502,9 @@ impl StateStore {
     /// Merge bindings by ID atomically. Cache and history remain local.
     pub fn import(&self, text: &str) -> Result<()> {
         let mut m: AppManifest = serde_json::from_str(text)?;
-        m.settings.last_seen_app_version = self.settings()?.last_seen_app_version;
+        let current = self.settings()?;
+        m.settings.last_seen_app_version = current.last_seen_app_version;
+        m.settings.onboarding_seen = current.onboarding_seen;
         ensure!(m.schema_version == 1, "Unsupported manifest");
         m.settings.validate()?;
         let mut c = self.db();

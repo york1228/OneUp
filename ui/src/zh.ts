@@ -10,7 +10,7 @@ export const filters = ["全部", "可更新", "待核对", "已最新", "异常
 export const statuses: Record<Status, string> = {
   Scanned: "待检查",
   UpdateAvailable: "可更新",
-  Current: "已最新",
+  Current: "最新版",
   Ahead: "本地较新",
   Skipped: "已跳过",
   NoRelease: "暂无发布",
